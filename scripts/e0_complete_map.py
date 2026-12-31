@@ -30,8 +30,8 @@ RULES = {
     "§1.3.4": "A communication shared by operators of different roles takes the first known "
               "role in ASCII order.",
     "§1.8 Q2": "The sequence chunks of the loss collapse like microbatches.",
-    "§1.8 auxiliary": "Gradient norm, expert bias, token counts, logging, pipeline handshakes "
-                      "and barriers generate no template."}
+    "§1.8 auxiliary": "Gradient norm, token counts, logging, pipeline handshakes and "
+                      "barriers generate no template. The expert bias does."}
 
 
 def fork_role(*roles):
@@ -142,6 +142,20 @@ def complete(pe, block, dtypes):
                  consumer_role=consumer, communication_group="tp",
                  tensor_signature=[[["token", "B*S"], ["axis_opaque", "1"]], "f32", "activation"]),
             "1", f"torchtitan/components/loss.py::_LossParallelCrossEntropy, {what}; its chunks collapse (§1.8 Q2)")
+
+    if pe == "PE_moe":
+        # _update_expert_bias reduces the accumulated counts over TP, one call per layer (the
+        # halving for recomputation forces it), and then over the data ranks. The second call
+        # stacks the layers of a stage; like an FSDP buffer it is decomposed by layer.
+        def counts(data, tp):
+            return [["dp_s", data], ["tp", tp]]
+        for producer, group, source, target in (
+                ("Router", "tp", counts("Partial(Sum)", "Partial(Sum)"), counts("Partial(Sum)", "Replicate")),
+                ("Opaque", "dp_s", counts("Partial(Sum)", "Replicate"), counts("Replicate", "Replicate"))):
+            add(dict(producer_role=producer, producer_placement=source, transition="AllReduce",
+                     consumer_placement=target, consumer_role="Opaque", communication_group=group,
+                     tensor_signature=[[["expert", "E"]], "f32", "control_metadata"]),
+                "L_moe", "torchtitan/components/optimizer.py::_update_expert_bias")
 
     index = {digest(row["template"]): row for row in rows}
     for item in added:

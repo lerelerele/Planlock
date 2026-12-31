@@ -12,7 +12,7 @@ from e0_map import MANIFEST, digest, read  # noqa: E402
 from e0_native_audit import ROLES, e6  # noqa: E402
 
 MAP = json.loads((ROOT / "e0-fingerprint-candidate.json").read_text(encoding="utf8"))
-COUNTS = {"PE_dense": 37, "PE_moe": 52}
+COUNTS = {"PE_dense": 37, "PE_moe": 54}
 
 
 @pytest.mark.parametrize("pe", COUNTS)
@@ -57,6 +57,19 @@ def test_unlisted_calls_are_not_auxiliary():
     call = dict(op="all_reduce", group="tp", dtypes=["float32"], sites=["torchtitan/new.py:1:f"])
     assert reconcile.auxiliary(call) is None
     assert reconcile.auxiliary(dict(call, sites=["torchtitan/x.py:1:_clip_grad_norm_with_ep"])) == "gradient norm"
+
+
+def test_expert_bias_is_part_of_the_fingerprint():
+    def bias(pe):
+        return [r for r in MAP["pes"][pe]["templates"] if r["template"]["transition"] == "AllReduce"
+                and r["template"]["tensor_signature"][2] == "control_metadata"]
+    assert bias("PE_dense") == []
+    assert sorted((r["template"]["communication_group"], r["proposed"]) for r in bias("PE_moe")) == [
+        ("dp_s", "L_moe"), ("tp", "L_moe")]
+    call = dict(op="all_reduce", group="loss", dtypes=["float32"], shapes=[[3, 8]], index=0,
+                sites=["torchtitan/components/optimizer.py:495:_update_expert_bias"])
+    assert reconcile.auxiliary(call) is None
+    assert len({site for _, site in reconcile.expert_bias(call, 1, {})}) == 3
 
 
 def test_hsdp_chain_connects():

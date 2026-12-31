@@ -58,8 +58,7 @@ def parameter_role(name, pe):
 
 def auxiliary(event):
     sites = " ".join(event["sites"])
-    for mark, name in (("clip_grad_norm", "gradient norm"), ("_update_expert_bias", "expert bias"),
-                       ("_dist_reduce", "token count and logging")):
+    for mark, name in (("clip_grad_norm", "gradient norm"), ("_dist_reduce", "token count and logging")):
         if mark in sites:
             return name
     if event["op"] == "barrier":
@@ -67,6 +66,22 @@ def auxiliary(event):
     if event["group"] == "pp" and event["dtypes"][0] in ("int32", "int64", "uint8"):
         return "pipeline handshake"
     return None
+
+
+def expert_bias(event, stage, seen):
+    """Pairs for the expert counts. They carry no module, so layers are numbered by stage."""
+    axes = event["group"].split("+")
+    if axes == ["tp"]:
+        seen["tp"] += 1
+        yield (("tp", "AllReduce", "Router", "Opaque", "Partial(Sum)", "Replicate", tuple(event["shapes"][0])),
+               f"stage {stage} layer {seen['tp']}")
+    elif axes == ["loss"]:
+        layers, *shape = event["shapes"][0]
+        for layer in range(1, layers + 1):
+            yield (("dp_s", "AllReduce", "Opaque", "Opaque", "Partial(Sum)", "Replicate", tuple(shape)),
+                   f"stage {stage} layer {layer}")
+    else:
+        yield (event["group"], "UNKNOWN", event["op"], "expert bias"), str(event["index"])
 
 
 def observe(event, pe, shape):
@@ -144,7 +159,7 @@ def template_key(t, symbols):
             split = any(source.get(mesh) == f"Shard({axis})" for mesh in ("tp", "ep"))
             shape.append(size // 2 if split else size)
         return (group, *base, kind, tuple(sorted(shape)))
-    if base[1:] in (("Opaque", "Opaque"), ("Opaque", "LossReduction")):
+    if group == "tp" and base[1:] in (("Opaque", "Opaque"), ("Opaque", "LossReduction")):
         return ("tp", "AllReduce", "loss", source["tp"][8:-1])
     order = {axis: i for i, axis in enumerate(("batch", "seq"))}
     if group in ("ep", "cp"):
@@ -152,7 +167,7 @@ def template_key(t, symbols):
     shape = tuple(number(e, symbols) for _, e in sorted(axes, key=lambda a: order.get(a[0], 9)))
     if group == "pp":  # The wire carries the TP-local sequence.
         return (group, *base, kind, (shape[0], shape[1] // 2, shape[2]))
-    return (group, *base, source["tp"], target["tp"], shape)
+    return (group, *base, source[group], target[group], shape)
 
 
 def reconcile(folder, complete):
@@ -172,7 +187,9 @@ def reconcile(folder, complete):
     symbols["B"], symbols["S"] = residual[:2]  # Local to the batch and context ranks.
     observed, calls, skipped = defaultdict(set), Counter(), Counter()
     per_module = [defaultdict(Counter) for _ in ranks]
-    for data, modules in zip(ranks, per_module):
+    for rank, (data, modules) in enumerate(zip(ranks, per_module)):
+        stage = next(g["members"].index(rank) for g in data["groups"].values() if "pp" in g["labels"])
+        seen = Counter()
         for event in data["events"]:
             if event["step"] is None:
                 continue
@@ -180,7 +197,8 @@ def reconcile(folder, complete):
             if name:
                 skipped[name] += 1
                 continue
-            for key, site in observe(event, pe, residual):
+            bias = any("_update_expert_bias" in site for site in event["sites"])
+            for key, site in expert_bias(event, stage, seen) if bias else observe(event, pe, residual):
                 observed[key].add(site)
                 calls[key] += 1
                 modules[key][site] += 1

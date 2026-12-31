@@ -47,7 +47,7 @@ El 31 de diciembre de 2026 se ejecutó un paso en ocho GPU con NCCL 2.32.3 y PyT
 
 ## Mapa completo
 
-`scripts/e0_complete_map.py` parte del mapa archivado, que no cambia, y genera `e0-fingerprint-candidate.json`: 37 plantillas en `PE_dense` y 52 en `PE_moe`. Añade los cotangentes de activación, las reducciones TP de gradientes y los tres AllReduce de la pérdida. Los cotangentes salen de una sola regla: se cruza la misma frontera al revés, con los roles intercambiados y `Replicate` por `Partial(Sum)`. Aplicada a CP, la regla devuelve la plantilla que v14 ya tenía.
+`scripts/e0_complete_map.py` parte del mapa archivado, que no cambia, y genera `e0-fingerprint-candidate.json`: 37 plantillas en `PE_dense` y 54 en `PE_moe`. Añade los cotangentes de activación, las reducciones TP de gradientes y los tres AllReduce de la pérdida. Los cotangentes salen de una sola regla: se cruza la misma frontera al revés, con los roles intercambiados y `Replicate` por `Partial(Sum)`. Aplicada a CP, la regla devuelve la plantilla que v14 ya tenía.
 
 También corrige los `ReduceScatter` de gradiente de `PE_dense`. El extractor los daba por replicados en `dp_r` cuando el `AllReduce` siguiente sobre `dp_r` los recibe parciales.
 
@@ -65,16 +65,16 @@ E6 provisional sobre el mapa completo, por debajo de los cuatro límites:
 
 | Criterio | `PE_dense` | `PE_moe` |
 |---|---:|---:|
-| E6a, transiciones desconocidas | 0/37 | 0/52 |
-| E6b, ambos roles opacos | 2/37 | 2/52 |
-| E6c, roles opacos | 9/74 | 9/104 |
-| E6d, ejes opacos | 3/84 | 3/113 |
+| E6a, transiciones desconocidas | 0/37 | 0/54 |
+| E6b, ambos roles opacos | 2/37 | 3/54 |
+| E6c, roles opacos | 9/74 | 12/108 |
+| E6d, ejes opacos | 3/84 | 3/115 |
 
 **Reglas aplicadas.** El 31 de diciembre de 2026 se añadieron al protocolo tres reglas que faltaban, antes de la firma y sin consultar ningún cambio de la población:
 
 1. **Bifurcación (§1.3.4).** Una comunicación compartida por operadores de roles distintos toma el primer rol conocido en orden alfabético. La entrada de MLA pasa de `Attention` a `ColLinear` y se une a las entradas de FFN con multiplicidad `2·L`. Lo mismo ocurre con su cotangente.
 2. **Trozos de la pérdida (§1.8 Q2).** Colapsan como los microbatches.
-3. **Comunicaciones auxiliares (§1.8).** Una lista cerrada queda fuera de la huella. Un cambio que solo toque esas llamadas da `delta = ∅`.
+3. **Comunicaciones auxiliares (§1.8).** Una lista cerrada queda fuera de la huella. Un cambio que solo toque esas llamadas da `delta = ∅`. El sesgo de expertos **sí** entra, porque modifica el estado del modelo: son dos plantillas de `PE_moe` con multiplicidad `L_moe`, sobre TP y sobre los datos.
 
 Falta repetir `PE_moe` en 8 GPU con el trazador nuevo y ejecutar después `PE_dense` en 32. El trazador nuevo aún no se ha probado con CUDA.
 

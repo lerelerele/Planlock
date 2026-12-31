@@ -720,17 +720,23 @@ de HBM, métricas temporales, fusión de kernels, algoritmo NCCL, plan físico.
 generan plantilla las comunicaciones cuya única función sea una de estas:
 
 - norma global del gradiente para su recorte;
-- actualización del sesgo de expertos a partir de los recuentos acumulados;
 - recuento de tokens válidos, métricas y registro;
 - negociación del pipeline (conexión previa y metadatos de etapa) y barreras.
 
 La lista es **cerrada**: cualquier otra comunicación del paso de entrenamiento
-genera plantilla. Las dos primeras y el recuento de tokens válidos influyen en
-la actualización de parámetros o en el estado del modelo; se excluyen porque
-transportan agregados y no los tensores cuya distribución describe la huella.
+genera plantilla. La norma y el recuento de tokens válidos influyen en la
+actualización de parámetros; se excluyen porque solo transportan agregados
+escalares.
 Consecuencia asumida: un PR que solo cambie estas comunicaciones produce
 `delta = ∅`. La inicialización y lo que ocurre fuera del paso de entrenamiento
 tampoco entran.
+
+**El sesgo de expertos sí entra.** Sus recuentos por experto modifican el
+estado del modelo y el encaminamiento de los pasos siguientes. Son
+`control_metadata` con forma `{(expert,E)}` y generan dos `AllReduce` por capa
+MoE: sobre `tp` y sobre los ejes de datos. Si una llamada apila los recuentos
+de varias capas, se descompone por capa, como los bloques de FSDP: el
+empaquetado pertenece al plan físico.
 
 ### 1.9 `HUELLA_NO_DERIVABLE`
 
@@ -1231,7 +1237,7 @@ cobertura_posible    = 1 − FUERA_DE_PE / 30
    colapsan con `2·L + 1`. Tras el colapso, el mapa candidato tiene 28
    plantillas en `PE_dense` (34 filas de familia) y 38 en `PE_moe` (44 filas).
    La traza nativa mostró que ese mapa omitía cotangentes, reducciones TP de
-   gradientes y la pérdida. El candidato completo, con 37 y 52 plantillas tras
+   gradientes y la pérdida. El candidato completo, con 37 y 54 plantillas tras
    aplicar §1.3.4 y §1.8, es `e0-fingerprint-candidate.json`.
 
    El cruce `framework_template_coverage_audit` exige que cada evento simbólico
