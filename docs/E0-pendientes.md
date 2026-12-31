@@ -2,7 +2,11 @@
 
 El análisis se limita al paquete sintético E0.10. La muestra ciega permanece cerrada. La medición de memoria E0.13 y la referencia de inferencia E0.17 no intervienen en el estudio de estabilidad.
 
-## Identificar el grupo real
+## Grupos de proceso del ensayo sintético
+
+**Repetición en Windows completada el 31 de diciembre de 2026.** El [informe de A1](E010/A1-Windows.md) recoge los tres pasos de ocho procesos con captura y sin ella en dos órdenes. Se identificaron los 7.304 registros observados, incluidos los 2.888 pendientes, con coincidencia de las huellas de entrenamiento de E0.10. La comprobación de la topología nativa sigue pendiente.
+
+### Situación anterior a la repetición
 
 De los 7.304 eventos locales de participantes de `vocab4`, 3.216 están etiquetados como TP, 1.200 como EP y 2.888 carecen de grupo identificado. En el avance se contrastaron en detalle 1.344 eventos. No se ha validado el paso completo.
 
@@ -14,7 +18,7 @@ De los 7.304 eventos locales de participantes de `vocab4`, 3.216 están etiqueta
 | Envío | 104 |
 | Recepción | 104 |
 
-**Actualización del 31 de diciembre de 2026.** `scripts/e0_vocab.py` registra ahora todos los grupos de proceso que crea cada rango, con su nombre c10d, la malla unidimensional a la que pertenecen y sus miembros globales, y resuelve el grupo en las dos familias de llamadas. Antes solo se leía en las llamadas funcionales. Cada evento guarda además `group_name` y `members`. En una ejecución de comprobación en Linux con PyTorch 2.16.0 y Gloo, los 2.456 eventos del primer paso quedaron identificados en los ocho rangos, con 792 de FSDP, 1.168 de TP, 400 de EP y 96 de PP. Los AllGather y ReduceScatter antes pendientes pertenecen al grupo FSDP. En ese equipo el control numérico entre el calendario fragmentado y el de serie superó la tolerancia absoluta de 2e-6 en el segundo paso (hasta 3,9e-6), de modo que los pasos 2 y 3 no se completaron. La tolerancia no se ha modificado. Falta repetir los tres pasos en el equipo Windows original y regenerar `vocab4`, `vocab5` y `vocab-report.json`. Sigue sin validarse la ejecución nativa.
+**Actualización del 31 de diciembre de 2026.** `scripts/e0_vocab.py` registra ahora todos los grupos de proceso que crea cada rango, con su nombre c10d, la malla unidimensional a la que pertenecen y sus miembros globales, y resuelve el grupo en las dos familias de llamadas. Antes solo se leía en las llamadas funcionales. Cada evento guarda además `group_name` y `members`. En una ejecución de comprobación en Linux con PyTorch 2.16.0 y Gloo, los 2.456 eventos del primer paso quedaron identificados en los ocho rangos, con 792 de FSDP, 1.168 de TP, 400 de EP y 96 de PP. Los AllGather y ReduceScatter antes pendientes pertenecen al grupo FSDP. En ese equipo el control numérico entre el calendario fragmentado y el de serie superó la tolerancia absoluta de 2e-6 en el segundo paso (hasta 3,9e-6), de modo que los pasos 2 y 3 no se completaron. La tolerancia no se ha modificado. El ensayo posterior en Windows permitió regenerar `vocab4`, `vocab5` y `vocab-report.json` con los tres pasos. Sigue sin validarse la traza nativa.
 
 Para la ejecución nativa, `scripts/e0_native_trace.py` lanza el entrenador sin modificar de la revisión fijada y guarda por rango los grupos y todas las colectivas. Intercepta las llamadas en los métodos del grupo de proceso y en los operadores funcionales, sin modo de despacho. Un ensayo en CPU con Gloo de `PE_moe` completó un paso con 6.156 llamadas, ninguna sin grupo. El ensayo sustituye el núcleo de atención y no es evidencia. El modo de despacho usado en E0.10 no ve las colectivas que DTensor emite desde su propio gestor ni las de la retropropagación de las colectivas funcionales, de modo que los 7.304 registros son una cota inferior. La traza con NCCL de `PE_moe` en 8 GPU ya está conciliada (sección siguiente). Falta la de `PE_dense` en 32 GPU. Las órdenes están en `REPRODUCIBILITY.md`.
 
@@ -39,7 +43,7 @@ El 31 de diciembre de 2026 se ejecutó un paso en ocho GPU con NCCL 2.32.3 y PyT
 
 §8.3 ya cuenta los cotangentes de CP en `PE_dense`, y §1.4 cuenta como dos transferencias un intercambio bidireccional con contenidos distintos. Excluir los demás sería incoherente, de modo que las huellas archivadas estaban incompletas. El hueco afectaba también a `PE_dense`.
 
-**Límites.** La traza no guarda nombres de módulo ni distribuciones, así que no confirma por sí sola los siete campos. FSDP agrupa parámetros y sus plantillas se confirman en conjunto por tamaño. La traza declara haberse generado con el commit `36da536a2c86` de Planlock, que no está en el repositorio remoto; hay que publicarlo para que la ejecución sea reproducible.
+**Límites.** La traza no guarda nombres de módulo ni distribuciones, así que no confirma por sí sola los siete campos. FSDP agrupa parámetros y sus plantillas se confirman en conjunto por tamaño. La traza se generó con el commit `36da536a2c86` (esquema 2), que ya forma parte del historial de esta rama.
 
 ## Mapa completo
 
@@ -47,7 +51,7 @@ El 31 de diciembre de 2026 se ejecutó un paso en ocho GPU con NCCL 2.32.3 y PyT
 
 También corrige los `ReduceScatter` de gradiente de `PE_dense`. El extractor los daba por replicados en `dp_r` cuando el `AllReduce` siguiente sobre `dp_r` los recibe parciales.
 
-El trazador (esquema 3) guarda ahora el módulo, las distribuciones DTensor, los parámetros de cada bloque FSDP y el sentido de cada envío del pipeline. `scripts/e0_template_reconcile.py` contrasta con el mapa cada llamada del paso. Resultados en CPU con Gloo, que no son evidencia:
+El lanzador conserva la comprobación previa de NCCL y el auditor estricto de `36da536a2c86`, que acepta los esquemas 2 y 3 y rechaza una traza del 3 sin contexto. El trazador (esquema 3) guarda ahora el módulo, las distribuciones DTensor, los parámetros de cada bloque FSDP y el sentido de cada envío del pipeline. `scripts/e0_template_reconcile.py` contrasta con el mapa cada llamada del paso. Resultados en CPU con Gloo, que no son evidencia:
 
 | Ensayo | Resultado |
 |---|---|
