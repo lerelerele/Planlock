@@ -16,8 +16,11 @@ NETWORK_INTERFACE="${NETWORK_INTERFACE:-}"
 WORK_ROOT="${WORK_ROOT:-$HOME/planlock-e0-trace-node-$NODE_RANK}"
 REFERENCE_REPO="${REFERENCE_REPO:-$WORK_ROOT/torchtitan}"
 VENV="${VENV:-$WORK_ROOT/.venv}"
-TRACE_DIR="${TRACE_DIR:-$HOME/planlock-e0-trace-$PE}"
-TORCH_INDEX_URL="${TORCH_INDEX_URL:-https://download.pytorch.org/whl/nightly/cu130}"
+# A new folder per attempt, so a retry never collides with a failed run.
+TRACE_DIR="${TRACE_DIR:-$HOME/planlock-e0-trace-$PE-$(date -u +%Y%m%dT%H%M%SZ)}"
+# The release the tracer was rehearsed with. Override both for another CUDA build.
+TORCH_SPEC="${TORCH_SPEC:-torch==2.16.0}"
+TORCH_INDEX_URL="${TORCH_INDEX_URL:-https://pypi.org/simple}"
 
 command -v git >/dev/null
 command -v python3 >/dev/null
@@ -36,10 +39,18 @@ if [[ ! -x "$VENV/bin/python" ]]; then
   python3 -m venv "$VENV"
 fi
 "$VENV/bin/python" -m pip install --upgrade pip
-"$VENV/bin/python" -m pip install --pre torch --index-url "$TORCH_INDEX_URL"
+"$VENV/bin/python" -m pip install "$TORCH_SPEC" --index-url "$TORCH_INDEX_URL"
 "$VENV/bin/python" -m pip install -e "$REFERENCE_REPO"
 # The pinned tokenizer code needs the 0.x API.
 "$VENV/bin/python" -m pip install "tokenizers>=0.15,<1"
+
+# Fail before the run if this PyTorch build cannot use the installed driver.
+"$VENV/bin/python" - <<'PY'
+import torch
+assert torch.cuda.is_available(), "PyTorch cannot use the GPUs: check the driver against the CUDA build"
+assert torch.distributed.is_nccl_available(), "PyTorch has no NCCL support"
+print("torch", torch.__version__, "CUDA", torch.version.cuda, "GPUs", torch.cuda.device_count())
+PY
 
 args=(--reference-repo "$REFERENCE_REPO" --pe "$PE" --output "$TRACE_DIR"
       --nnodes "$NNODES" --node-rank "$NODE_RANK")
@@ -57,5 +68,9 @@ set +e
 "$VENV/bin/python" "$PLANLOCK_REPO/scripts/e0_native_trace.py" "${args[@]}"
 status=$?
 set -e
-ls -l "$TRACE_DIR"
+if [[ -d "$TRACE_DIR" ]]; then
+  ls -l "$TRACE_DIR"
+  tar -czf "$TRACE_DIR-node$NODE_RANK.tar.gz" -C "$(dirname "$TRACE_DIR")" "$(basename "$TRACE_DIR")"
+  echo "Copy this file before releasing the machine: $TRACE_DIR-node$NODE_RANK.tar.gz"
+fi
 exit "$status"

@@ -424,6 +424,12 @@ PE=PE_dense NNODES=8 NODE_RANK=<k> MASTER_ADDR=<node-0-address> \
 python scripts/e0_native_trace.py --audit <folder-with-all-rank-files>
 ```
 
+The bootstrap installs `torch==2.16.0` from PyPI, the release used in the
+rehearsal (the August physical validations used a 2.15 nightly); override
+`TORCH_SPEC` and `TORCH_INDEX_URL` for another CUDA build. It stops before the
+run if PyTorch cannot use the GPUs, writes each attempt to a new folder with
+the complete log, and packs that folder as `<TRACE_DIR>-node<k>.tar.gz`.
+
 `PE_moe` needs one node with eight GPUs. `PE_dense` needs 32 GPUs; run the
 command on every node, then copy each node's trace folder into one folder
 before auditing. The audit needs no PyTorch and writes `trace-summary.json`

@@ -85,12 +85,15 @@ def run(args, manifest):
         (Path(directory) / "planlock_e0_runtime.py").write_text(
             validator.runtime_module(pe), encoding="utf-8")
         started = time.monotonic()
-        result = subprocess.run(
-            command(args.pe, args, str(Path(directory) / "dump")), cwd=reference_repo,
-            env=runtime_env(reference_repo, directory, output, args.network_interface,
-                            args.cpu_smoke_test, args.dispatch_check),
-            text=True, capture_output=True, check=False, timeout=args.timeout)
-    combined = result.stdout + result.stderr
+        # Written straight to disk, so a hang or a timeout still leaves the log.
+        log = output / f"log-node{args.node_rank}.txt"
+        with log.open("w", encoding="utf-8") as stream:
+            result = subprocess.run(
+                command(args.pe, args, str(Path(directory) / "dump")), cwd=reference_repo,
+                env=runtime_env(reference_repo, directory, output, args.network_interface,
+                                args.cpu_smoke_test, args.dispatch_check),
+                stdout=stream, stderr=subprocess.STDOUT, check=False, timeout=args.timeout)
+    combined = log.read_text(encoding="utf-8", errors="replace")
     completed = result.returncode == 0 and "Training completed" in combined
     report = dict(status="TRAINER_COMPLETED" if completed else "TRAINER_FAILED", pe=args.pe,
                   planlock_sha=planlock_sha, reference_sha=REFERENCE_SHA,
