@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=65"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "planlock-inference"
+version = "0.1.0"
+description = "Local GGUF placement, measurement and launch for Planlock"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.scripts]
+planlock = "planlock.cli:main"
+
+[tool.setuptools]
+packages = ["planlock"]
