@@ -91,3 +91,11 @@ def test_observed_calls_name_roles_and_reject_the_unknown():
     (key, _), = reconcile.observe(dict(event, module="layers.3.other"), "PE_moe", [1, 256, 256])
     assert key[1] == "UNKNOWN"
     assert reconcile.parameter_role("layers.0.new.weight", "PE_moe").startswith("UNKNOWN")
+
+
+def test_native_moe_evidence_matches_the_current_map():
+    evidence = json.loads((ROOT / "e0-nccl-pe-moe-template-evidence.json").read_text(encoding="utf8"))
+    assert evidence["status"] == "ALL_TEMPLATES_MATCH" and evidence["differences"] == []
+    assert evidence["trace_status"] == "NATIVE_NCCL_TRACE_COMPLETE"
+    assert evidence["map_fingerprint"] == MAP["pes"]["PE_moe"]["fingerprint"]
+    assert evidence["e0_closed"] is False and evidence["e6_computed"] is False

@@ -76,7 +76,9 @@ E6 provisional sobre el mapa completo, por debajo de los cuatro límites:
 2. **Trozos de la pérdida (§1.8 Q2).** Colapsan como los microbatches.
 3. **Comunicaciones auxiliares (§1.8).** Una lista cerrada queda fuera de la huella. Un cambio que solo toque esas llamadas da `delta = ∅`. El sesgo de expertos **sí** entra, porque modifica el estado del modelo: son dos plantillas de `PE_moe` con multiplicidad `L_moe`, sobre TP y sobre los datos.
 
-Falta repetir `PE_moe` en 8 GPU con el trazador nuevo y ejecutar después `PE_dense` en 32. El trazador nuevo aún no se ha probado con CUDA.
+**Traza nativa contrastada.** El 31 de diciembre de 2026 se repitió `PE_moe` en ocho GPU con el trazador nuevo, desde el commit `0d2e31c7ab73` (imagen Docker, PR 7). El auditor la aceptó sin problemas, con 6.336 llamadas y ninguna sin grupo. Las 54 plantillas coinciden con las multiplicidades del mapa y no queda ninguna llamada del paso sin explicar, incluida la reducción previa a `kv_norm`. El resultado está en `e0-nccl-pe-moe-template-evidence.json`.
+
+El contraste tiene límites. Algunas plantillas comparten grupo, roles y tamaño numérico, de modo que las 54 se comprueban como 51 claves. Los módulos y las distribuciones sobre TP se observan; los roles se deducen del módulo, y las distribuciones sobre los demás ejes, del grupo que comunica. Falta la misma traza de `PE_dense` en 32 GPU.
 
 ## Protocolo v14
 
