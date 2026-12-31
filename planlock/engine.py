@@ -1,0 +1,296 @@
+"""Temporary offline llama.cpp sessions. No prompt or reply text in the profile store."""
+
+import contextlib
+import hashlib
+import http.client
+import json
+import math
+import re
+import secrets
+import socket
+import statistics
+import subprocess
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+from .hardware import graphics, memory, samples, server_env
+from .models import require
+
+
+class Watch:
+    def __init__(self, process, host, plan):
+        self.process, self.host = process, host
+        self.mapping = host.monitored(plan.devices)
+        self.stop = threading.Event()
+        self.thread = threading.Thread(target=self.sample, daemon=True)
+        self.low = {}
+        self.problem = None
+
+    def sample(self):
+        while not self.stop.is_set():
+            try:
+                m = memory()
+                values = {"ram": m.free, "commit": m.commit}
+                cards = samples(self.host, self.mapping, graphics()) if self.mapping else {}
+                for i, card in cards.items():
+                    values[f"gpu{i}"] = card[3]
+                self.low = {k: min(self.low.get(k, v), v) for k, v in values.items()}
+                if (
+                    m.free < 768
+                    or m.commit < 1024
+                    or any(g[3] < 160 or g[4] >= 85 for g in cards.values())
+                ):
+                    self.problem = "Margen de memoria o temperatura agotado"
+            except (OSError, ValueError, KeyError):
+                self.problem = "No se pudo vigilar la memoria"
+            if self.problem and not self.stop.is_set() and self.process.poll() is None:
+                self.process.terminate()
+                return
+            self.stop.wait(1)
+
+
+def placement(log, plan):
+    text = log.read_text(encoding="utf-8", errors="replace")
+    matches = re.findall(r"offloaded (\d+)/(\d+) layers", text)
+    layers = int(matches[-1][0]) if matches else 0
+    require(layers == plan.layers, f"El motor indica {layers} en lugar de {plan.layers} capas en GPU")
+    buffers = {}
+    for d, n in re.findall(r"(\S+) model buffer size\s*=\s*([\d.]+) MiB", text):
+        buffers[d] = round(buffers.get(d, 0) + float(n), 2)
+    if plan.layers:
+        require(
+            all(buffers.get(d, 0) > 0 for d in plan.devices),
+            "No se confirmó el reparto en los dispositivos",
+        )
+    observed = dict(layers=layers, weights_mib=buffers)
+    if plan.gpu_cache:
+        for key, label, requested in (
+            ("gpu_cache_mib", "MoE cache size", plan.gpu_cache),
+            ("ram_cache_mib", "MoE host cache size", plan.ram_cache),
+        ):
+            found = re.findall(label + r"\s*=\s*([\d.]+) MiB", text, re.I)
+            require(
+                found and 0 <= requested - float(found[-1]) < 32,
+                "El motor no confirmó la caché solicitada",
+            )
+            observed[key] = float(found[-1])
+        require("experts with direct I/O" in text, "Falta la lectura directa de expertos")
+        observed["direct_io"] = True
+    return observed
+
+
+class Session:
+    def __init__(self, port, key):
+        self.port = port
+        self.headers = {"Content-Type": "application/json", "Authorization": "Bearer " + key}
+
+    @contextlib.contextmanager
+    def request(self, route, body=None, timeout=180):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=timeout)
+        try:
+            raw = json.dumps(body).encode() if body is not None else None
+            conn.request("POST" if raw else "GET", route, raw, self.headers)
+            yield conn.getresponse()
+        finally:
+            conn.close()
+
+    def ready(self):
+        try:
+            with self.request("/health", timeout=2) as r:
+                return r.status == 200 and json.load(r).get("status") == "ok"
+        except (OSError, http.client.HTTPException, ValueError):
+            return False
+
+    def stream(self, route, body):
+        with self.request(route, body) as r:
+            require(r.status == 200, f"El motor rechazó la petición (HTTP {r.status})")
+            for line in r:
+                if not line.startswith(b"data:"):
+                    continue
+                payload = line[5:].strip()
+                if payload == b"[DONE]":
+                    return
+                item = json.loads(payload)
+                require(not item.get("error"), "El motor devolvió un error")
+                yield item
+
+    def measure(self, index, length):
+        n = 2300 + index * 11
+        prompt = (
+            f"# sample {index:04d} in Python\n# Continue this list of consecutive integers up to {n + 80}.\n"
+            "values = [" + ", ".join(str(n + i) for i in range(10)) + ","
+        )
+        body = dict(
+            prompt=prompt,
+            n_predict=length,
+            temperature=0,
+            seed=19019,
+            stream=True,
+            cache_prompt=False,
+            ignore_eos=True,
+        )
+        tic = time.monotonic()
+        pieces, first, final = [], None, None
+        for item in self.stream("/completion", body):
+            if item.get("content"):
+                if not pieces:
+                    first = time.monotonic()
+                pieces.append(item["content"])
+            if item.get("stop"):
+                final = item
+                break
+        elapsed = time.monotonic() - tic
+        require(first and final and final.get("timings"), "Medición incompleta")
+        t = final["timings"]
+        require(
+            t.get("predicted_n") == length
+            and t["prompt_n"] > 0
+            and not final.get("truncated")
+            and all(math.isfinite(v) and v > 0 for v in (t["prompt_ms"], t["predicted_ms"])),
+            "Recuento o tiempos de tokens inválidos",
+        )
+        answer = "".join(pieces)
+        require(answer.strip(), "Respuesta de prueba vacía")
+        return dict(
+            first_ms=round((first - tic) * 1000, 3),
+            wall_ms=round(elapsed * 1000, 3),
+            prompt_tps=round(1000 * t["prompt_n"] / t["prompt_ms"], 3),
+            decode_tps=round(1000 * length / t["predicted_ms"], 3),
+            output=hashlib.sha256(answer.encode()).hexdigest(),
+        )
+
+    def chat(self, question):
+        body = dict(
+            messages=[dict(role="user", content=question)],
+            stream=True,
+            max_tokens=256,
+            temperature=0,
+            seed=19019,
+            cache_prompt=False,
+            reasoning_effort="low",
+        )
+        visible = finished = False
+        for item in self.stream("/v1/chat/completions", body):
+            for choice in item.get("choices", []):
+                text = choice.get("delta", {}).get("content")
+                if text:
+                    print(text, end="", flush=True)
+                    visible = True
+                if choice.get("finish_reason"):
+                    finished = True
+        print()
+        require(finished and visible, "Respuesta incompleta. Revisa la plantilla de chat y el contexto.")
+
+
+@contextlib.contextmanager
+def serve(exe, model, host, plan, ctx):
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    key = secrets.token_urlsafe(32)
+    session = Session(port, key)
+    args = [
+        str(exe),
+        "--offline",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        str(port),
+        "--no-webui",
+        "-m",
+        str(model.path),
+        "--alias",
+        "planlock-local",
+        "-c",
+        str(ctx),
+        "-np",
+        "1",
+        "-lv",
+        "4",
+        "-b",
+        "128",
+        "-ub",
+        "128",
+        "-t",
+        str(min(8, host.cores)),
+        "-tb",
+        str(min(8, host.cores)),
+        *plan.args(host.options),
+    ]
+    if "--cache-ram" in host.options:
+        args += ["--cache-ram", "0"]
+    env = dict(server_env(), LLAMA_API_KEY=key)
+    if plan.gpu_cache:
+        env["LLAMA_MOE_CACHE_DIRECT_IO"] = "1"
+    with tempfile.TemporaryDirectory(prefix="planlock-") as directory:
+        log = Path(directory) / "motor.log"
+        start = time.monotonic()
+        with log.open("xb") as output:
+            proc = subprocess.Popen(
+                args,
+                cwd=exe.parent,
+                stdin=subprocess.DEVNULL,
+                stdout=output,
+                stderr=subprocess.STDOUT,
+                env=env,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            watch = Watch(proc, host, plan)
+            try:
+                watch.thread.start()
+                while not session.ready():
+                    if proc.poll() is not None:
+                        reason = re.search(
+                            r"key ([\w.]+) has wrong array length; expected (\d+), got (\d+)",
+                            log.read_text(encoding="utf-8", errors="replace"),
+                        )
+                        if reason:
+                            raise Incompatible(
+                                f"GGUF incompatible con el motor: {reason[1]} contiene "
+                                f"{reason[3]} valores y el motor requiere {reason[2]}."
+                            )
+                        raise RuntimeError(
+                            f"El motor terminó durante la carga (código {proc.returncode})"
+                        )
+                    if time.monotonic() - start > 360:
+                        raise TimeoutError("Tiempo de carga agotado")
+                    time.sleep(0.25)
+                session.load_s = round(time.monotonic() - start, 3)
+                session.placement = placement(log, plan)
+                session.watch = watch
+                yield session
+            finally:
+                watch.stop.set()
+                if proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(10)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait()
+                watch.thread.join(20)
+                if watch.problem:
+                    raise RuntimeError(watch.problem)
+
+
+class Incompatible(ValueError):
+    """A different memory split cannot repair a model format mismatch."""
+
+
+def benchmark(session, rounds, length):
+    warmup = session.measure(0, length)
+    rows = [session.measure(i + 1, length) for i in range(rounds)]
+    median = {
+        k: round(statistics.median(r[k] for r in rows), 3)
+        for k in ("first_ms", "wall_ms", "prompt_tps", "decode_tps")
+    }
+    return dict(
+        load_s=session.load_s,
+        placement=session.placement,
+        rows=rows,
+        median=median,
+        warmup=warmup,
+        minimum_free_mib=dict(session.watch.low),
+    )

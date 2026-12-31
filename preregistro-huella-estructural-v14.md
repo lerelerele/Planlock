@@ -582,20 +582,72 @@ condición de payload ya la expresa `transicion != NONE`.
 
 ### 1.7 Multiplicidad
 
-Colapso por índice estructural repetido, con multiplicidad simbólica: `L`,
-`2·L`, `L_moe`, `2·L_moe`, `L - L_moe`, `2·(L-L_moe)`, `P - 1`, `1`.
+Colapso por índice estructural repetido, con multiplicidad simbólica.
 
-`2·L` se añadió durante E0 al descomponer el `FeedForward` SwiGLU del PE dense:
-`w1` y `w3` tienen la misma plantilla estructural en cada capa (ambos son
-`ColLinear` de `D` a `F`) y el mapa de huella debe sumar sus ocurrencias, no
-mantener dos claves idénticas con multiplicidad `L`.
+**Términos base:** `1`, `L`, `L_moe`, `L - L_moe`, `P - 1`.
 
-La misma razón exige `2·L_moe` para `w1/w3` de los expertos compartidos y
-enrutados: en cada capa MoE ambas matrices tienen la misma plantilla dentro de
-su familia densa o dispersa, respectivamente.
+**Regla de suma (enmienda de E0 del 2026-12-31, anterior a la firma y sin
+consultar ningún PR de la población).** Cuando varias ocurrencias producen una
+plantilla con los siete campos idénticos, el mapa conserva una sola clave y su
+multiplicidad es la **suma** de las multiplicidades de esas ocurrencias. Cada
+sumando es un término base o un múltiplo entero positivo de un término base.
+No se admiten productos de símbolos, otros símbolos ni otras operaciones: una
+multiplicidad que no sea una suma de este tipo es `HUELLA_NO_DERIVABLE`.
 
-`2·(L-L_moe)` aplica el mismo colapso a `w1/w3` de la región FFN dense del
-`PE_moe`, cuya anchura `Fd` difiere de la anchura experta `F`.
+**Forma canónica.** `⊖` (§1.1) compara expresiones sintácticamente, así que
+cada suma tiene una única escritura, que depende solo de su total y no de cómo
+se descomponga en ocurrencias:
+
+1. Se expande la suma a `a·L + b·L_moe + c·P + d`, con coeficientes enteros.
+2. Si el total es `n·(L - L_moe)` o `n·(P - 1)` con `n ≥ 1`, se escribe
+   `L - L_moe` o `P - 1` para `n = 1`, y `n·(L-L_moe)` o `n·(P-1)` para
+   `n > 1`.
+3. En otro caso se escriben los términos con coeficiente no nulo en el orden
+   `L`, `L_moe`, `P`, constante; el coeficiente `1` de un símbolo se omite y
+   los signos separan los términos: `2·L + 1`, `2·L - L_moe`.
+
+Los espacios no son significativos. Cualquier otra escritura, aunque sea
+algebraicamente equivalente (por ejemplo `L + (L - L_moe)` o
+`2·L - 2·L_moe`), no es una multiplicidad válida.
+`scripts/e0_map.py::canonical_sum` implementa esta regla.
+
+**Instancias calibradas en E0** (todas se obtienen de la regla):
+
+- `2·L`: en el PE dense, `w1` y `w3` del `FeedForward` SwiGLU tienen la misma
+  plantilla estructural en cada capa (ambos son `ColLinear` de `D` a `F`).
+- `2·L_moe`: `w1/w3` de los expertos compartidos y enrutados; en cada capa
+  MoE ambas matrices tienen la misma plantilla dentro de su familia densa o
+  dispersa, respectivamente.
+- `2·(L-L_moe)`: `w1/w3` de la región FFN dense del `PE_moe`, cuya anchura
+  `Fd` difiere de la anchura experta `F`.
+- `2·L + 1`: pesos `RMSNorm` de anchura `D`, las dos normalizaciones de cada
+  bloque (`2·L`) y la normalización final (`1`). Se aplica a las tres
+  plantillas de parámetro y gradiente de normalización del `PE_dense`
+  (`AllGather` y `ReduceScatter` sobre `product(dp_s,cp)` y `AllReduce` sobre
+  `dp_r`) y a las dos del `PE_moe` (`AllGather` y `ReduceScatter` sobre
+  `dp_s`). La calibración observó 13 pesos distintos de anchura `D` en cada
+  modelo de depuración con `L = 6`, en un proceso CPU con pesos FP32 y
+  atención SDPA. Las seis normalizaciones de anchura `Rkv` del `PE_moe` tienen
+  otra firma y no entran en esta clave.
+- `2·L - L_moe`: en el `PE_moe`, el `ReduceScatter` de activación
+  `RowLinear → Opaque` sobre `tp`, que reúne la proyección de salida de la
+  atención de cada bloque (`L`) y la de la rama FFN dense de los bloques sin
+  MoE (`L - L_moe`). La calibración reprodujo por separado las siete
+  proyecciones del modelo de depuración (`L = 6`, `L_moe = 5`) y registró un
+  `ReduceScatter` por proyección y proceso. Esa reproducción aisló cada
+  proyección con dos procesos CPU y Gloo e impuso la partición de entrada; no
+  es la ejecución nativa.
+
+La regla fija cómo se escribe una suma, no qué ocurrencias colapsan: eso lo
+decide la igualdad de los siete campos. La asignación de `2·L + 1` y
+`2·L - L_moe` a las plantillas citadas sigue sujeta a la conciliación con la
+ejecución nativa de §8.3.3; si la traza nativa muestra otros consumidores u
+otras distribuciones, las huellas de referencia se corrigen antes de cerrar
+E0.
+
+**Consecuencia para el estudio.** Un PR que cambie el número de ocurrencias de
+una plantilla ya no cae en `HUELLA_NO_DERIVABLE` por falta de término: produce
+otra expresión canónica y, por la frase siguiente, `diff_huella = DISTINTA`.
 
 Un cambio en el **valor** de un símbolo no es cambio de plan. Un cambio en la
 **expresión** sí lo es.
@@ -655,6 +707,7 @@ no puede derivar una huella conforme a §1, registra `spec_suficiente = no` y
   tres clasificadores (§1.3, §1.4, §1.6.4);
 - identidad arquitectónica no validable en algún lado (§1.6.2, cond. 5);
 - rol doble en una misma plantilla (pesos atados);
+- multiplicidad no expresable con la regla de suma de §1.7;
 - cierre sin frontera justificable y no escalable.
 
 `diff_huella ∈ {IDÉNTICA, DISTINTA, NO_DERIVABLE}`. `NO_DERIVABLE` **no**
@@ -1132,6 +1185,14 @@ cobertura_posible    = 1 − FUERA_DE_PE / 30
    `L_dense`, y entrada/salida de expertos compartidos para `L_moe`. Router y
    expertos enrutados conservan el shard de secuencia con EP y no introducen
    otra colectiva TP.
+
+   Son ocho filas de familia y siete claves de huella: la salida MLA (`L`) y la
+   salida del FFN dense (`L_dense = L - L_moe`) tienen los siete campos
+   idénticos y colapsan en una plantilla con multiplicidad `2·L - L_moe`
+   (§1.7). Por la misma regla, las filas de parámetro y gradiente de las
+   normalizaciones de bloque y de la normalización final colapsan con
+   `2·L + 1`. Tras el colapso, el mapa candidato tiene 28 plantillas en
+   `PE_dense` (34 filas de familia) y 41 en `PE_moe` (44 filas).
 
    El cruce `framework_template_coverage_audit` exige que cada evento simbólico
    FSDP, HSDP y pipeline tenga al menos una expansión de siete campos con el

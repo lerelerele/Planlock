@@ -3,11 +3,19 @@
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 [![tests](https://github.com/lerelerele/Planlock/actions/workflows/tests.yml/badge.svg)](https://github.com/lerelerele/Planlock/actions/workflows/tests.yml)
 
+## Local inference preview
+
+Run `planlock gpt-oss:20b` to compare feasible placements, see measured performance and
+choose whether to start a local session. On Windows, open `Abrir-Planlock.cmd`.
+See [the quick start in Spanish](INFERENCIA.md) for requirements and limitations.
+
+## Distributed training study
+
 **A lockfile for the communication plan of a distributed training run. CI fails on regression, not on change.**
 
 ---
 
-> **Status: study instrumentation implemented; `planlock` itself is not.**
+> **Training study status — the instrumentation is implemented. The training CLI remains a proposal.**
 > The project remains gated on a preregistered falsification study that tests
 > whether its core abstraction — a structural fingerprint of the communication
 > plan — survives ordinary refactors of a real codebase. If the fingerprint is

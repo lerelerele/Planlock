@@ -118,28 +118,47 @@ def run(rank,root,dims):
     def as_local(t):
         return t.to_local() if isinstance(t,DTensor) else t
     from torch.utils._python_dispatch import TorchDispatchMode
+    # Every process group this rank created, keyed by its c10d name. The label is the first
+    # one-dimensional mesh that owns the group; the members are global ranks.
+    world=dist.distributed_c10d._world
+    labels={}
+    for label in ("tp","ep","fsdp","pp")+tuple(sorted(dims.get_all_one_dimensional_meshes())):
+        labels.setdefault(str(dims.get_mesh(label).get_group().group_name),label)
+    labels.setdefault(str(dist.group.WORLD.group_name),"world")
+    registry={str(n):dict(label=labels.get(str(n),"unlabeled"),members=sorted(world.pg_group_ranks[g]))
+              for g,n in world.pg_names.items()}
+    def group_name(args):
+        for a in args:
+            if isinstance(a,torch.ScriptObject):
+                try:
+                    return str(dist.ProcessGroup.unbox(a).group_name)
+                except RuntimeError:
+                    continue
+        return None
     scope=[]
     events=[]
     class Observe(TorchDispatchMode):
         def __torch_dispatch__(self,func,types,args=(),kwargs=None):
             name=str(func)
             x=None
-            group="unresolved"
+            pg=None
             if name.startswith("_c10d_functional.") and name.split(".")[1] in {
                 "all_gather_into_tensor","reduce_scatter_tensor","all_reduce","all_to_all_single"}:
                 x=args[0]
-                for label,mesh in (("tp",tp),("ep",ep),("fsdp",shardmesh),("pp",pp)):
-                    if str(args[-1])==str(mesh.get_group().group_name):
-                        group=label
-                        break
+                pg=str(args[-1])
             elif name in ("c10d._allgather_base_.default","c10d._reduce_scatter_base_.default"):
                 x=args[1]
+                pg=group_name(args)
             elif name in ("c10d.allreduce_.default","c10d.send.default","c10d.recv_.default"):
                 require(len(args[0])==1,"tensor list")
                 x=args[0][0]
+                pg=group_name(args)
             if x is not None:
+                known=registry.get(pg)
                 events.append(dict(site=scope[-1] if scope else "other",op=name,shape=list(x.shape),
-                                   tensor_bytes=x.numel()*x.element_size(),group=group))
+                                   tensor_bytes=x.numel()*x.element_size(),
+                                   group=known["label"] if known else "unresolved",
+                                   group_name=pg,members=known["members"] if known else None))
             return func(*args,**(kwargs or {}))
     def mark(module,path):
         def start(m,args):
@@ -206,6 +225,7 @@ def run(rank,root,dims):
     opt=torch.optim.AdamW(params.values(),**options,fused=True)
     control=torch.optim.AdamW(shadow.values(),**options,fused=False,foreach=False)
     data.update(options=options,backend=dist.get_backend(),optimizer="AdamW",fused=True,
+                groups=registry,
                 members=dist.get_process_group_ranks(shardmesh.get_group()),
                 owned_numel=sum(p.to_local().numel() for p in params.values()),
                 reference_numel=sum(as_local(p).numel() for p in shadow.values()),

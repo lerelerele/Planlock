@@ -1,9 +1,9 @@
 Planlock preregistration v14 DRAFT integrity record
-Observed: 2026-08-20
+Observed: 2026-12-31
 Status: NOT FROZEN; E0 and A/B definition remain open
 
 SHA-256 (canonical repository bytes: UTF-8 with LF line endings)
-f0e55593063f8f332381de364547c98e86f8162b7b593f082f06f3c19c98e87c  preregistro-huella-estructural-v14.md
+0a1f241a1a6abe15ab45dca1671557258cdbdddff52f950c710cd459142d3bf1  preregistro-huella-estructural-v14.md
 1b0b191c3df1ee92b82b34b06da60858b52f6ab717b9d90b4d5cebceb64d3833  e0-nccl-pe-dense-evidence.json
 c0eded34ae81e8c94ced5db576a2d58fa493aa289f50eabb5e16cc5b96320669  e0-manifest-candidate.json
 

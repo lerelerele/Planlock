@@ -1,5 +1,6 @@
 """Compile candidate fingerprints from the frozen source revision. Never signs E0."""
 import argparse
+import re
 from collections import defaultdict, Counter
 import hashlib
 import json
@@ -13,7 +14,56 @@ FIELDS = ("producer_role", "producer_placement", "transition", "consumer_placeme
 SUFFIX = "_seven_field_templates"
 EXPECTED = {"dense_framework": 27, "moe_framework": 32, "pipeline": 2,
             "moe_dispatch": 3, "dense_activation": 6, "moe_tp_activation": 8}
+# Terms listed by v14 before the E0 amendments. ``in_v14`` keeps this meaning so
+# that archived maps stay reproducible byte for byte.
 TERMS = {"1", "L", "2*L", "L_moe", "2*L_moe", "L-L_moe", "2*(L-L_moe)", "P-1"}
+# §1.7 sum rule (amended 2026-12-31): base terms, symbol order and the two base
+# terms that keep a factored form when the total is a multiple of them.
+BASE_TERMS = {"1": {"": 1}, "L": {"L": 1}, "L_moe": {"L_moe": 1},
+              "L-L_moe": {"L": 1, "L_moe": -1}, "P-1": {"P": 1, "": -1}}
+SYMBOLS = ("L", "L_moe", "P", "")
+FACTORED = ("L-L_moe", "P-1")
+_TERM = re.compile(r"(?:(\d+)\*)?(\((?:L-L_moe|P-1)\)|L-L_moe|P-1|L_moe|L_dense|L|1)$")
+
+
+def polynomial(term):
+    """Integer coefficients of one family term, e.g. ``2*(L-L_moe)`` or ``L_dense``."""
+    match = _TERM.match(term.replace(" ", ""))
+    if not match:
+        raise ValueError(f"Unknown multiplicity term {term}")
+    base = match.group(2).strip("()").replace("L_dense", "L-L_moe")
+    return {symbol: int(match.group(1) or 1) * value for symbol, value in BASE_TERMS[base].items()}
+
+
+def canonical_sum(terms):
+    """Canonical multiplicity of a template that collapses the given family terms.
+
+    The form depends only on the total: ``n*(L-L_moe)`` or ``n*(P-1)`` when the total
+    is a positive multiple of that base term, otherwise the expanded linear form in the
+    order L, L_moe, P, constant.
+    """
+    total = Counter()
+    for term in terms:
+        total.update(polynomial(term))
+    total = {symbol: value for symbol, value in total.items() if value}
+    if not total:
+        raise ValueError("Empty multiplicity")
+    for base in FACTORED:
+        shape = BASE_TERMS[base]
+        factor = total.get(next(iter(shape)), 0)
+        if factor > 0 and total == {symbol: factor * value for symbol, value in shape.items()}:
+            return base if factor == 1 else f"{factor}*({base})"
+    text = ""
+    for symbol in SYMBOLS:
+        value = total.get(symbol, 0)
+        if not value:
+            continue
+        size = abs(value)
+        body = str(size) if not symbol else symbol if size == 1 else f"{size}*{symbol}"
+        text += ("-" if value < 0 else "+" if text else "") + body
+    if text.startswith("-"):
+        raise ValueError(f"Multiplicity without a positive leading term: {text}")
+    return text
 MANIFEST = Path(__file__).resolve().parents[1] / "e0-manifest-candidate.json"
 
 
@@ -69,14 +119,7 @@ def build(inv):
         for key, sources in sorted(group.items()):
             t = json.loads(key)
             terms = sorted("L-L_moe" if s["term"] == "L_dense" else s["term"] for s in sources)
-            if len(terms) == 1:
-                expr = terms[0]
-            elif terms in (["1","L","L"], ["1","2*L"]):
-                expr = "2*L+1"
-            elif terms == ["L","L-L_moe"]:
-                expr = "2*L-L_moe"
-            else:
-                raise ValueError(f"Unreviewed collision {terms}")
+            expr = terms[0] if len(terms) == 1 else canonical_sum(terms)
             rows.append(dict(template=t, proposed=expr, in_v14=expr in TERMS,
                              review=len(sources)>1, origins=sources))
             opaque = sum(t[x]=="Opaque" for x in ("producer_role","consumer_role"))

@@ -112,6 +112,18 @@ template in every layer.
 shared experts, and routed grouped-GEMM parameters. Dense and sparse mesh
 families remain distinct, and identical `w1/w3` expert templates use the
 calibrated multiplicity `2·L_moe`.
+On 2026-12-31, before signing and without reading any pull request of the
+study population, E0 replaced the closed list of multiplicities in §1.7 with a
+sum rule: a template that collapses several occurrences carries the sum of
+their multiplicities, written in one canonical form that depends only on the
+total. `scripts/e0_map.py::canonical_sum` implements it and reproduces every
+expression calibrated so far, including `2·L + 1` for the `D`-wide
+normalization weights (five templates across both PEs) and `2·L - L_moe` for
+the `PE_moe` TP reduce-scatter of the attention and dense-FFN output
+projections. The supporting calibration for those two is CPU-only
+(`docs/E010/RUTAS.md`), so their assignment is conditional on the native trace
+below. The map's `in_v14` field still means "listed by v14 before the E0
+amendments", so archived maps remain reproducible byte for byte.
 Both storage catalogs now emit and validate the complete §1.6 tensor signature
 for each logical parameter family: canonical semantic axes and expressions,
 the manifest-frozen dtype class, and `tensor_class=param`. The validator rejects
@@ -393,6 +405,87 @@ python scripts/make_pairs.py --repo <torchtitan> --out-root <external-output>
 The `sealed/` directory contains the deblinding maps and must remain private
 until the blind review is complete. Do not copy it into this repository or
 publish it alongside the blinded pairs.
+
+## E0.10 process groups on Windows
+
+The [Windows A1 replay](docs/E010/A1-Windows.md) compares the registered
+eight-rank Gloo run against the original E0.10 vocabulary archive. Run
+`python scripts/e0_vocab_replay.py <run> <reference>` for each saved round.
+The reference can be the original structural ZIP or its vocabulary subset.
+This check does not require PyTorch and cannot qualify a native NCCL trace.
+
+## Native collective trace
+
+The launcher in `scripts/e0_native_trace.py` runs the pinned TorchTitan trainer
+for one step by default. It records Python calls to instrumented process-group
+methods and functional operators. A compiler or a C++ path can bypass these
+hooks. This is a logical call log. It does not measure wire traffic, timings
+or peak memory.
+
+Use a clean Linux checkout of the reviewed branch. Start with one node with
+eight visible NVIDIA GPUs for PE_moe. The first command checks the dependencies
+and devices, then runs a local NCCL AllReduce. Each of the eight workers must
+see 36. It does not run the trainer. The second command repeats this check
+and launches training. Use the second command alone for a single attempt.
+
+~~~sh
+PE=PE_moe PREFLIGHT_ONLY=1 bash scripts/e0_native_trace_bootstrap.sh
+PE=PE_moe bash scripts/e0_native_trace_bootstrap.sh
+~~~
+
+The default PyTorch requirement is `torch==2.16.0`. Use `TORCH_SPEC` and
+`TORCH_INDEX_URL` together to select another compatible CUDA build. The
+bootstrap constrains tokenizers to the 0.x API and runs pip check. It uses
+a new directory for each attempt, keeps the launch and worker logs and
+creates a tar.gz archive. Copy the file off the node before releasing it.
+Inspect logs for paths and hostnames before sharing. A preflight exit of zero
+only verifies local devices and a short local collective. Distributed
+training, FlexAttention compilation, memory use and convergence remain to
+be tested.
+
+For PE_dense the frozen configuration requires 32 GPUs. For example, on
+eight nodes with four GPUs each, set the same new RUN_ID on every node to
+prevent mixing attempts. Start with node 0. Set NODE_RANK from 0 to 7 and
+MASTER_ADDR to the private address of node 0. Local collective probes run
+independently on each node.
+
+~~~sh
+PE=PE_dense NNODES=8 NODE_RANK="$k" MASTER_ADDR="$host" RUN_ID="$job" \
+  bash scripts/e0_native_trace_bootstrap.sh
+~~~
+
+Extract each archive separately. For multiple nodes, copy the distinct
+`run-node*.json` and `rank*.json` files from one attempt into an empty
+directory. Audit the single-node directory or the merged directory with
+
+~~~sh
+python scripts/e0_native_trace.py --audit /path/to/trace
+~~~
+
+The offline audit needs Python only. Schema 2 ties each node's file inventory
+to its job and checks the manifest, pinned source, device metadata, completion
+on every rank, step coverage, group membership, tensor metadata and collective
+order. It compares point-to-point payload counts within the group and permits
+unequal all-to-all splits. The stored checksums detect file changes relative to
+the launch inventory. They are not independent attestation of the machine.
+Earlier schema 1 traces lack these checks and cannot qualify. Only a native
+result with status `NATIVE_NCCL_TRACE_COMPLETE`, no problems and no unknown
+or unlabelled calls can be used for reconciliation. The status does not
+reconcile seven fields, compute E6 or close E0.
+
+`--cpu-smoke-test` rehearses the same path with CPU processes and Gloo. It
+replaces the FlexAttention kernel, makes FSDP divide locally instead of using a
+premultiplied sum, and shortens the sequence to 256 tokens, so its status is
+`CPU_SMOKE_TEST_ONLY` and it is never evidence. On 2026-12-31 the `PE_moe`
+rehearsal (Linux, PyTorch 2.16.0, eight processes) completed one step with
+6,156 recorded calls, 5,608 of them inside the step, none unresolved and none
+in an unlabelled group. With `--dispatch-check`, a dispatch-mode observer saw
+an ordered subset of those calls on every rank. It cannot see collectives that
+DTensor issues from its own dispatch handler or that run in the backward of
+functional collectives, so earlier dispatch-mode counts are lower bounds.
+`PE_dense` was rehearsed only at half size (`dp_replicate=1`, 16 processes),
+which is not the frozen PE, and without the cross-check, because its mask
+builder requires `torch.compile`.
 
 When E0 is closed:
 
