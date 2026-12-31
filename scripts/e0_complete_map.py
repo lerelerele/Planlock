@@ -19,21 +19,25 @@ from copy import deepcopy
 from pathlib import Path
 
 from e0_map import MANIFEST, canonical_sum, digest, read
-from e0_native_audit import corrected, e6
+from e0_native_audit import ROLES, corrected, e6
 from e0_reference_extractor import external_output
 from planlock_v5 import require
 
 DUAL_PLACEMENT = {"Replicate": "Partial(Sum)", "Partial(Sum)": "Replicate"}
 DUAL_TRANSITION = {"AllGather": "ReduceScatter", "ReduceScatter": "AllGather",
                    "SendRecv": "SendRecv", "Dispatch": "Combine", "Combine": "Dispatch"}
-OPEN = {
-    "fork": "One gathered tensor feeds operators of different roles: the MLA input goes to wq "
-            "(ColLinear) and wkv_a (TPReplicatedLinear). v14 has no rule. The archived role "
-            "Attention does not meet its own guard of §1.3.1.",
-    "loss_chunks": "The loss runs in 8 sequence chunks. They are collapsed like microbatches, "
-                   "but §1.8 Q2 names only microbatches.",
-    "auxiliary": "Gradient norm, expert bias, token counts, logging and pipeline handshakes are "
-                 "left out. v14 does not say whether they belong to the fingerprint."}
+RULES = {
+    "§1.3.4": "A communication shared by operators of different roles takes the first known "
+              "role in ASCII order.",
+    "§1.8 Q2": "The sequence chunks of the loss collapse like microbatches.",
+    "§1.8 auxiliary": "Gradient norm, expert bias, token counts, logging, pipeline handshakes "
+                      "and barriers generate no template."}
+
+
+def fork_role(*roles):
+    """§1.3.4: independent of execution order; the sentinel only when nothing is known."""
+    require(roles and set(roles) <= ROLES, "Roles")
+    return min(set(roles) - {"Opaque"}, default="Opaque")
 
 
 def cotangent(t):
@@ -63,17 +67,35 @@ def repair_hsdp(rows):
                 t[side] = with_axis(t[side], "dp_r", "Partial(Sum)")
 
 
+def merge(rows):
+    """Sum the multiplicities of rows whose seven fields became equal (§1.7)."""
+    index = {}
+    for row in rows:
+        known = index.setdefault(digest(row["template"]), row)
+        if known is not row:
+            known["proposed"] = canonical_sum([known["proposed"], row["proposed"]])
+            known["origins"].extend(row["origins"])
+            known["review"] = True
+    return list(index.values())
+
+
 def complete(pe, block, dtypes):
     rows = corrected(block) if pe == "PE_moe" else deepcopy(block["templates"])
+    if pe == "PE_moe":
+        # The gathered MLA input feeds wq and wkv_a. The archive named the module instead.
+        inputs = [row["template"] for row in rows if row["template"]["consumer_role"] == "Attention"]
+        require(len(inputs) == 1, "MLA input")
+        inputs[0]["consumer_role"] = fork_role("ColLinear", "TPReplicatedLinear")
+        rows = merge(rows)
     if pe == "PE_dense":
         repair_hsdp(rows)
     added = []
 
-    def add(t, term, basis, open_decision=None):
+    def add(t, term, basis):
         t["tensor_signature"][0].sort()
         for side in ("producer_placement", "consumer_placement"):
             t[side].sort()
-        added.append(dict(template=t, term=term, basis=basis, open=open_decision))
+        added.append(dict(template=t, term=term, basis=basis))
 
     known = [row["template"] for row in rows]
     for row in rows:
@@ -83,10 +105,7 @@ def complete(pe, block, dtypes):
         if t["communication_group"] == "cp":
             require(cotangent(t) in known, "The cotangent rule must reproduce the CP templates")
             continue
-        fork = pe == "PE_moe" and "Attention" in (t["producer_role"], t["consumer_role"])
-        if fork:
-            row["open"] = "fork"
-        add(cotangent(t), row["proposed"], "Cotangent of an activation (§1.6.6)", "fork" if fork else None)
+        add(cotangent(t), row["proposed"], "Cotangent of an activation (§1.6.6)")
 
     # A TP-replicated weight that sees sequence-sharded inputs has a partial TP gradient.
     for row in rows:
@@ -122,7 +141,7 @@ def complete(pe, block, dtypes):
                  transition="AllReduce", consumer_placement=tokens + [["tp", "Replicate"]],
                  consumer_role=consumer, communication_group="tp",
                  tensor_signature=[[["token", "B*S"], ["axis_opaque", "1"]], "f32", "activation"]),
-            "1", f"torchtitan/components/loss.py::_LossParallelCrossEntropy, {what}", "loss_chunks")
+            "1", f"torchtitan/components/loss.py::_LossParallelCrossEntropy, {what}; its chunks collapse (§1.8 Q2)")
 
     index = {digest(row["template"]): row for row in rows}
     for item in added:
@@ -137,8 +156,6 @@ def complete(pe, block, dtypes):
             row = index[key] = dict(template=item["template"], proposed=item["term"], review=True,
                                     origins=[origin])
             rows.append(row)
-        if item["open"]:
-            row["open"] = item["open"]
     for row in rows:
         row.pop("in_v14", None)
     rows.sort(key=lambda row: json.dumps(row["template"], sort_keys=True))
@@ -153,7 +170,7 @@ def build(candidate):
     return dict(reference_sha=candidate["reference_sha"], manifest_sha256=candidate["manifest_sha256"],
                 status="COMPLETE_CANDIDATE", e0_closed=False, e6_computed=False,
                 base_fingerprints={pe: block["fingerprint"] for pe, block in candidate["pes"].items()},
-                open_decisions=OPEN,
+                rules_applied=RULES,
                 pes={pe: complete(pe, block, manifest["pes"][pe]["dtype_classes"])
                      for pe, block in candidate["pes"].items()})
 

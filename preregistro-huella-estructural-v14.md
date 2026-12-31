@@ -189,6 +189,24 @@ Tres precisiones obligatorias:
 Si el operador no es lineal, o su componente TP no encaja en ninguna fila de la
 fase 2 → `Opaque`.
 
+#### 1.3.4 Bifurcaciones (enmienda de E0 del 2026-12-31)
+
+Una sola comunicación puede alimentar a varios operadores con roles distintos,
+o su cotangente reunir la contribución de varios. Se cuenta **una** plantilla y
+su rol en ese extremo es:
+
+1. Entre los roles conocidos de los operadores implicados, el primero en orden
+   alfabético ASCII.
+2. `Opaque` solo si no hay ningún rol conocido.
+
+La regla no depende del orden de ejecución, que §1.8 Q1 declara irrelevante.
+Se aplica a activaciones y a sus cotangentes, nunca a pesos atados: esos siguen
+§1.6.4.A. El nombre del módulo que contiene a los operadores no interviene.
+
+Caso calibrado: en el `PE_moe` la entrada de MLA alimenta a `wq` (`ColLinear`)
+y a `wkv_a` (`TPReplicatedLinear`); el rol es `ColLinear`. La entrada de un
+bloque alimenta a la normalización y a la suma residual; el rol es `Norm`.
+
 **Por qué fases y no guardas negativas.** Un "todos los anteriores" textual es
 correcto hoy y frágil mañana: con fases, un rol nuevo añadido a la fase 1
 **preempta automáticamente** al fallback lineal, sin reescribir nada.
@@ -683,6 +701,10 @@ shardeado viola T1.
 - **Q2 — microbatch.** Los sitios que difieren solo en índice de microbatch
   colapsan. Cada arista `pp` cuenta **una vez**, con multiplicidad del grafo de
   etapas (`P-1` en cadena lineal), **nunca** por número de microbatches.
+  *(Enmienda de E0 del 2026-12-31.)* Lo mismo vale para los trozos de
+  secuencia en que se calcula la pérdida: los sitios que difieren solo en el
+  índice del trozo colapsan y la `firma_tensor` usa la extensión completa, no
+  la del trozo. No se extiende a otros bucles.
 - **Q3 — recompute.** Un sitio cuya única causa es la rematerialización de otro
   ya presente colapsa en él.
 
@@ -693,6 +715,22 @@ un plan distinto.
 
 **Fuera de alcance por construcción:** orden de ejes tensoriales (layout), pico
 de HBM, métricas temporales, fusión de kernels, algoritmo NCCL, plan físico.
+
+**Comunicaciones auxiliares excluidas (enmienda de E0 del 2026-12-31).** No
+generan plantilla las comunicaciones cuya única función sea una de estas:
+
+- norma global del gradiente para su recorte;
+- actualización del sesgo de expertos a partir de los recuentos acumulados;
+- recuento de tokens válidos, métricas y registro;
+- negociación del pipeline (conexión previa y metadatos de etapa) y barreras.
+
+La lista es **cerrada**: cualquier otra comunicación del paso de entrenamiento
+genera plantilla. Las dos primeras y el recuento de tokens válidos influyen en
+la actualización de parámetros o en el estado del modelo; se excluyen porque
+transportan agregados y no los tensores cuya distribución describe la huella.
+Consecuencia asumida: un PR que solo cambie estas comunicaciones produce
+`delta = ∅`. La inicialización y lo que ocurre fuera del paso de entrenamiento
+tampoco entran.
 
 ### 1.9 `HUELLA_NO_DERIVABLE`
 
@@ -1185,16 +1223,16 @@ cobertura_posible    = 1 − FUERA_DE_PE / 30
    expertos enrutados conservan el shard de secuencia con EP y no introducen
    otra colectiva TP.
 
-   Son ocho filas de familia y cinco claves de huella: las salidas de MLA, FFN
+   Son ocho filas de familia y cuatro claves de huella: las salidas de MLA, FFN
    dense y expertos compartidos colapsan en `RowLinear → Opaque` con
-   multiplicidad `2·L`, y las entradas de FFN dense y expertos compartidos en
-   `Norm → ColLinear` con multiplicidad `L` (§1.7). Las filas de parámetro y
+   multiplicidad `2·L`, y las entradas de MLA (§1.3.4), FFN dense y expertos
+   compartidos en `Norm → ColLinear`, también con `2·L` (§1.7). Las filas de parámetro y
    gradiente de las normalizaciones de bloque y de la normalización final
    colapsan con `2·L + 1`. Tras el colapso, el mapa candidato tiene 28
-   plantillas en `PE_dense` (34 filas de familia) y 39 en `PE_moe` (44 filas).
+   plantillas en `PE_dense` (34 filas de familia) y 38 en `PE_moe` (44 filas).
    La traza nativa mostró que ese mapa omitía cotangentes, reducciones TP de
-   gradientes y la pérdida. El candidato completo, con 37 y 54 plantillas y sus
-   decisiones abiertas, es `e0-fingerprint-candidate.json`.
+   gradientes y la pérdida. El candidato completo, con 37 y 52 plantillas tras
+   aplicar §1.3.4 y §1.8, es `e0-fingerprint-candidate.json`.
 
    El cruce `framework_template_coverage_audit` exige que cada evento simbólico
    FSDP, HSDP y pipeline tenga al menos una expansión de siete campos con el

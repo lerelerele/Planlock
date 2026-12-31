@@ -5,7 +5,8 @@
 Each call becomes an observed key (group, transition, roles, TP or EP placements, logical
 shape) and a site (parameter, module, pipeline edge or source line). The number of
 distinct sites of a key must equal the multiplicity of the template with that key.
-Microbatches, recomputation and loss chunks therefore collapse on their own. Nothing is
+Microbatches, recomputation and loss chunks therefore collapse on their own, and only the
+auxiliary calls listed in §1.8 are set aside. Nothing is
 forced to match: differences are listed. The result never closes E0.
 """
 import json
@@ -23,7 +24,7 @@ TRANSITIONS = {"all_gather": "AllGather", "reduce_scatter": "ReduceScatter", "al
 PLACEMENTS = {"R": "Replicate", "S(1)": "Shard(seq)", "P(sum)": "Partial(Sum)"}
 # Module that issues a forward TP call -> producer and consumer roles, by model.
 INPUT = {"PE_dense": {"attention": ("Norm", "ColLinear"), "feed_forward": ("Norm", "ColLinear")},
-         "PE_moe": {"attention": ("Norm", "Attention"), "feed_forward": ("Norm", "ColLinear"),
+         "PE_moe": {"attention": ("Norm", "ColLinear"), "feed_forward": ("Norm", "ColLinear"),
                     "moe.shared_experts": ("Norm", "ColLinear")}}
 OUTPUT = {"attention.wo": ("RowLinear", "Opaque"), "feed_forward.w2": ("RowLinear", "Opaque"),
           "moe.shared_experts.w2": ("RowLinear", "Opaque"), "tok_embeddings": ("Embedding", "Norm"),

@@ -12,7 +12,7 @@ from e0_map import MANIFEST, digest, read  # noqa: E402
 from e0_native_audit import ROLES, e6  # noqa: E402
 
 MAP = json.loads((ROOT / "e0-fingerprint-candidate.json").read_text(encoding="utf8"))
-COUNTS = {"PE_dense": 37, "PE_moe": 54}
+COUNTS = {"PE_dense": 37, "PE_moe": 52}
 
 
 @pytest.mark.parametrize("pe", COUNTS)
@@ -25,7 +25,6 @@ def test_map_is_consistent_and_open(pe):
     assert block["fingerprint"] == digest([[r["template"], r["proposed"]] for r in rows])
     assert block["provisional_e6"] == e6([r["template"] for r in rows])
     assert {r["template"][k] for r in rows for k in ("producer_role", "consumer_role")} <= ROLES
-    assert {r["open"] for r in rows if "open" in r} <= set(MAP["open_decisions"])
 
 
 @pytest.mark.parametrize("pe", COUNTS)
@@ -39,7 +38,25 @@ def test_every_activation_boundary_has_its_cotangent(pe):
             assert other["proposed"] == row["proposed"]
             assert complete.cotangent(other["template"]) == t
             checked += 1
-    assert checked == {"PE_dense": 12, "PE_moe": 16}[pe]
+    assert checked == {"PE_dense": 12, "PE_moe": 14}[pe]
+
+
+def test_fork_rule_ignores_order_and_prefers_known_roles():
+    assert complete.fork_role("ColLinear", "TPReplicatedLinear") == "ColLinear"
+    assert complete.fork_role("TPReplicatedLinear", "ColLinear") == "ColLinear"
+    assert complete.fork_role("Opaque", "Norm") == "Norm"
+    assert complete.fork_role("Opaque") == "Opaque"
+    with pytest.raises(ValueError):
+        complete.fork_role("MoE")
+    merged = [r for r in MAP["pes"]["PE_moe"]["templates"] if (r["template"]["producer_role"],
+              r["template"]["consumer_role"], r["template"]["transition"]) == ("Norm", "ColLinear", "AllGather")]
+    assert [r["proposed"] for r in merged] == ["2*L"]
+
+
+def test_unlisted_calls_are_not_auxiliary():
+    call = dict(op="all_reduce", group="tp", dtypes=["float32"], sites=["torchtitan/new.py:1:f"])
+    assert reconcile.auxiliary(call) is None
+    assert reconcile.auxiliary(dict(call, sites=["torchtitan/x.py:1:_clip_grad_norm_with_ep"])) == "gradient norm"
 
 
 def test_hsdp_chain_connects():

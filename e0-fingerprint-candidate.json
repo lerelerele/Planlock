@@ -8,10 +8,10 @@
   "PE_dense": "04cc16b4fd1ab3367d898f20322f128ae596addc26c33ef24b553f9a37652b9e",
   "PE_moe": "2b208f869a58dc411b7c72c48090025c6e2cfbc09b400c4d207cb878f5beb0a7"
  },
- "open_decisions": {
-  "fork": "One gathered tensor feeds operators of different roles: the MLA input goes to wq (ColLinear) and wkv_a (TPReplicatedLinear). v14 has no rule. The archived role Attention does not meet its own guard of §1.3.1.",
-  "loss_chunks": "The loss runs in 8 sequence chunks. They are collapsed like microbatches, but §1.8 Q2 names only microbatches.",
-  "auxiliary": "Gradient norm, expert bias, token counts, logging and pipeline handshakes are left out. v14 does not say whether they belong to the fingerprint."
+ "rules_applied": {
+  "§1.3.4": "A communication shared by operators of different roles takes the first known role in ASCII order.",
+  "§1.8 Q2": "The sequence chunks of the loss collapse like microbatches.",
+  "§1.8 auxiliary": "Gradient norm, expert bias, token counts, logging, pipeline handshakes and barriers generate no template."
  },
  "pes": {
   "PE_dense": {
@@ -2692,11 +2692,10 @@
        "family": "backward_and_loss",
        "term": "1",
        "provenance": [
-        "torchtitan/components/loss.py::_LossParallelCrossEntropy, log-probability of the label"
+        "torchtitan/components/loss.py::_LossParallelCrossEntropy, log-probability of the label; its chunks collapse (§1.8 Q2)"
        ]
       }
-     ],
-     "open": "loss_chunks"
+     ]
     },
     {
      "template": {
@@ -2762,11 +2761,10 @@
        "family": "backward_and_loss",
        "term": "1",
        "provenance": [
-        "torchtitan/components/loss.py::_LossParallelCrossEntropy, largest logit"
+        "torchtitan/components/loss.py::_LossParallelCrossEntropy, largest logit; its chunks collapse (§1.8 Q2)"
        ]
       }
-     ],
-     "open": "loss_chunks"
+     ]
     },
     {
      "template": {
@@ -2832,11 +2830,10 @@
        "family": "backward_and_loss",
        "term": "1",
        "provenance": [
-        "torchtitan/components/loss.py::_LossParallelCrossEntropy, softmax denominator"
+        "torchtitan/components/loss.py::_LossParallelCrossEntropy, softmax denominator; its chunks collapse (§1.8 Q2)"
        ]
       }
-     ],
-     "open": "loss_chunks"
+     ]
     }
    ],
    "count": 37,
@@ -5225,68 +5222,6 @@
         "Replicate"
        ]
       ],
-      "consumer_role": "Attention",
-      "producer_placement": [
-       [
-        "dp_s",
-        "Shard(batch)"
-       ],
-       [
-        "tp",
-        "Shard(seq)"
-       ]
-      ],
-      "producer_role": "Norm",
-      "tensor_signature": [
-       [
-        [
-         "batch",
-         "B"
-        ],
-        [
-         "model",
-         "D"
-        ],
-        [
-         "seq",
-         "S"
-        ]
-       ],
-       "f16",
-       "activation"
-      ],
-      "transition": "AllGather"
-     },
-     "proposed": "L",
-     "review": false,
-     "origins": [
-      {
-       "family": "moe_tp_activation",
-       "index": 1,
-       "term": "L",
-       "provenance": [
-        "torchtitan/models/deepseek_v3/sharding.py::_set_deepseek_v3_layer_sharding",
-        "torchtitan/models/common/moe_sharding.py::_shared_experts_sharding_configs",
-        "torchtitan/models/common/decoder_sharding.py reviewed sequence-parallel boundaries",
-        "preregistration §1.4 placement transitions"
-       ]
-      }
-     ],
-     "open": "fork"
-    },
-    {
-     "template": {
-      "communication_group": "tp",
-      "consumer_placement": [
-       [
-        "dp_s",
-        "Shard(batch)"
-       ],
-       [
-        "tp",
-        "Replicate"
-       ]
-      ],
       "consumer_role": "ColLinear",
       "producer_placement": [
        [
@@ -5319,9 +5254,20 @@
       ],
       "transition": "AllGather"
      },
-     "proposed": "L",
+     "proposed": "2*L",
      "review": true,
      "origins": [
+      {
+       "family": "moe_tp_activation",
+       "index": 1,
+       "term": "L",
+       "provenance": [
+        "torchtitan/models/deepseek_v3/sharding.py::_set_deepseek_v3_layer_sharding",
+        "torchtitan/models/common/moe_sharding.py::_shared_experts_sharding_configs",
+        "torchtitan/models/common/decoder_sharding.py reviewed sequence-parallel boundaries",
+        "preregistration §1.4 placement transitions"
+       ]
+      },
       {
        "family": "moe_tp_activation",
        "index": 3,
@@ -5344,8 +5290,7 @@
         "preregistration §1.4 placement transitions"
        ]
       }
-     ],
-     "basis": "Shared FFN input from ffn_norm, w1/w3 fork, w2 consumed by residual add"
+     ]
     },
     {
      "template": {
@@ -5581,64 +5526,6 @@
     },
     {
      "template": {
-      "producer_role": "Attention",
-      "producer_placement": [
-       [
-        "dp_s",
-        "Shard(batch)"
-       ],
-       [
-        "tp",
-        "Partial(Sum)"
-       ]
-      ],
-      "transition": "ReduceScatter",
-      "consumer_placement": [
-       [
-        "dp_s",
-        "Shard(batch)"
-       ],
-       [
-        "tp",
-        "Shard(seq)"
-       ]
-      ],
-      "consumer_role": "Norm",
-      "tensor_signature": [
-       [
-        [
-         "batch",
-         "B"
-        ],
-        [
-         "model",
-         "D"
-        ],
-        [
-         "seq",
-         "S"
-        ]
-       ],
-       "f16",
-       "activation"
-      ],
-      "communication_group": "tp"
-     },
-     "proposed": "L",
-     "review": true,
-     "origins": [
-      {
-       "family": "backward_and_loss",
-       "term": "L",
-       "provenance": [
-        "Cotangent of an activation (§1.6.6)"
-       ]
-      }
-     ],
-     "open": "fork"
-    },
-    {
-     "template": {
       "producer_role": "ColLinear",
       "producer_placement": [
        [
@@ -5682,12 +5569,12 @@
       ],
       "communication_group": "tp"
      },
-     "proposed": "L",
+     "proposed": "2*L",
      "review": true,
      "origins": [
       {
        "family": "backward_and_loss",
-       "term": "L",
+       "term": "2*L",
        "provenance": [
         "Cotangent of an activation (§1.6.6)"
        ]
@@ -5944,11 +5831,10 @@
        "family": "backward_and_loss",
        "term": "1",
        "provenance": [
-        "torchtitan/components/loss.py::_LossParallelCrossEntropy, log-probability of the label"
+        "torchtitan/components/loss.py::_LossParallelCrossEntropy, log-probability of the label; its chunks collapse (§1.8 Q2)"
        ]
       }
-     ],
-     "open": "loss_chunks"
+     ]
     },
     {
      "template": {
@@ -5998,11 +5884,10 @@
        "family": "backward_and_loss",
        "term": "1",
        "provenance": [
-        "torchtitan/components/loss.py::_LossParallelCrossEntropy, largest logit"
+        "torchtitan/components/loss.py::_LossParallelCrossEntropy, largest logit; its chunks collapse (§1.8 Q2)"
        ]
       }
-     ],
-     "open": "loss_chunks"
+     ]
     },
     {
      "template": {
@@ -6052,47 +5937,46 @@
        "family": "backward_and_loss",
        "term": "1",
        "provenance": [
-        "torchtitan/components/loss.py::_LossParallelCrossEntropy, softmax denominator"
+        "torchtitan/components/loss.py::_LossParallelCrossEntropy, softmax denominator; its chunks collapse (§1.8 Q2)"
        ]
       }
-     ],
-     "open": "loss_chunks"
+     ]
     }
    ],
-   "count": 54,
+   "count": 52,
    "provisional_e6": {
     "E6a": [
      0,
-     54,
+     52,
      false
     ],
     "E6b": [
      2,
-     54,
+     52,
      false
     ],
     "E6c": [
      9,
-     108,
+     104,
      false
     ],
     "E6d": [
      3,
-     119,
+     113,
      false
     ],
     "invalid_shard": 0
    },
    "transitions": {
-    "AllGather": 20,
+    "AllGather": 19,
     "AllReduce": 7,
     "AllToAll": 1,
     "Combine": 2,
     "Dispatch": 2,
-    "ReduceScatter": 20,
+    "ReduceScatter": 19,
     "SendRecv": 2
    },
-   "fingerprint": "db509503d47d2e96732cc16b72e1829f48088ff41cd7e1154d51bfca278db619"
+   "fingerprint": "c51d43b67f3c9edb5a9f15c3a439637249726fd5440d76f0eea53db964ebe589"
   }
  }
 }
