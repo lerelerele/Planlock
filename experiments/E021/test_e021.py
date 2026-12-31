@@ -230,5 +230,32 @@ class StepTiming(unittest.TestCase):
             self.assertEqual(28,sum(r[-1]=="" for r in entries))
 
 
+class ChatOnly(unittest.TestCase):
+    def test_explicit_chat_only(self):
+        from chat21 import chat_only
+        group=dict(passed=True,whole=dict(matched=True),primary=dict(matched=True))
+        decision=dict(qualified=False,groups=dict(check=group,cal=dict(passed=False,whole=dict(matched=True))))
+        repeated=dict(repeat=dict(matched=True))
+        self.assertIs(chat_only(decision,repeated),group["primary"])
+        self.assertFalse(decision["qualified"])
+        group["passed"]=False
+        with self.assertRaises(ValueError):
+            chat_only(decision,repeated)
+
+    def test_bad_evidence_never_starts(self):
+        from chat21 import interactive
+        with tempfile.TemporaryDirectory() as tmp,patch("chat21.serve") as engine:
+            with self.assertRaises(OSError):
+                interactive(Path(tmp))
+            engine.assert_not_called()
+
+    def test_rejects_mismatched_lists(self):
+        from chat21 import chat_only
+        group=dict(passed=True,whole=dict(matched=True),primary=dict(matched=True))
+        decision=dict(qualified=False,groups=dict(check=group,cal=dict(passed=False,whole=dict(matched=False))))
+        with self.assertRaises(ValueError):
+            chat_only(decision,dict(repeat=dict(matched=True)))
+
+
 if __name__=="__main__":
     unittest.main()

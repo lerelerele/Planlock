@@ -1,5 +1,11 @@
 # Planlock E0.21 · Residencia de expertos en GPT-OSS 120B
 
+## Abrir el chat experimental
+
+Ejecuta **Chat-Planlock-E021.cmd** si quieres probar la política de RAM con consultas independientes. La validación general sigue exigiendo que mejoren las listas y el chat. Este lanzador separado permite ensayar solo el chat si este supera su criterio y se mantiene la equivalencia de respuestas en las otras pruebas. Es una opción exploratoria elegida tras ver la diferencia entre tareas. No modifica la selección automática. Para el uso habitual abre Iniciar-Planlock.cmd en la carpeta E019 y elige 4.
+
+Se verifican los resultados instalados y la biblioteca antes de arrancar. La ejecución interactiva desactiva los contadores por paso y las trazas de rutas. El contexto es de 2.048 tokens y la salida máxima de 256 tokens, incluidos los internos. Una pregunta vacía cierra la sesión. Si el perfil intermedio no tiene margen, la sesión experimental se detiene.
+
 ## Qué cambia
 
 Este ensayo prueba una política de sustitución de la caché en RAM. La GPU conserva su algoritmo. En las evaluaciones unitarias se busca espacio en la RAM entre los expertos que ya están en la GPU, sobre todo aquellos que se han utilizado con frecuencia y hace poco. Las consultas de chat siguen usando la reutilización del prefijo de E0.20. No se modifica la selección de los cuatro expertos por capa ni los pesos MXFP4. El lanzador de uso diario se conserva en E0.20.
