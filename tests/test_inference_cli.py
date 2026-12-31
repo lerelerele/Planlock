@@ -1,0 +1,402 @@
+"""Offline checks for the inference CLI. No GPU, models, Ollama or network required."""
+
+import contextlib
+import io
+import json
+import os
+import struct
+import tempfile
+import unittest
+from dataclasses import replace
+from pathlib import Path
+from unittest.mock import patch
+
+from planlock import cli, engine, hardware, models, planner, tuning
+from planlock.compat import adapt
+
+
+def tiny(path, *, arch="toy", blocks=3, sections=None, split=1):
+    def string(s):
+        return struct.pack("<Q", len(s)) + s.encode()
+
+    def entry(key, t, value):
+        return string(key) + struct.pack("<I", t) + value
+
+    fields = [entry("general.architecture", 8, string(arch))]
+    for key, v in {
+        arch + ".block_count": blocks,
+        arch + ".context_length": 4096,
+        arch + ".rope.dimension_count": 64,
+        "split.count": split,
+    }.items():
+        fields.append(entry(key, 4, struct.pack("<I", v)))
+    if sections:
+        fields.append(
+            entry(
+                arch + ".rope.dimension_sections",
+                9,
+                struct.pack("<IQ", 5, len(sections)) + b"".join(struct.pack("<i", v) for v in sections),
+            )
+        )
+    index = b"".join(string(f"blk.{i}.w") + struct.pack("<IQIQ", 1, 8, 0, 32 * i) for i in range(blocks))
+    header = struct.pack("<4sIQQ", b"GGUF", 3, blocks, len(fields)) + b"".join(fields) + index
+    path.write_bytes(header + bytes(-len(header) % 32) + b"w" * (32 * blocks))
+    return path
+
+
+def machine(devices=1, ram=21000, gpu=15000):
+    dev = [hardware.Device(f"GPU{i}", f"card{i}", 16000, gpu) for i in range(devices)]
+    return hardware.Host(
+        "CPU",
+        8,
+        hardware.Memory(32000, ram, 36000),
+        dev,
+        [],
+        False,
+        {
+            "--device",
+            "--tensor-split",
+            "--split-mode",
+            "--moe-cache-host-mib",
+            "--moe-cache-mib",
+            "--cpu-moe",
+            "--load-mode",
+            "--fit",
+        },
+        "build 13815,",
+        "engine",
+    )
+
+
+class Offline(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        env = patch.dict(
+            os.environ,
+            {
+                "PLANLOCK_HOME": str(self.root),
+                "PLANLOCK_MODELS": str(self.root / "models"),
+                "OLLAMA_MODELS": str(self.root / "ollama"),
+            },
+        )
+        env.start()
+        self.addCleanup(env.stop)
+        self.model = models.inspect(tiny(self.root / "local file.gguf"))
+        self.opts = dict(context=2048, metric="balanced", limit=2, rounds=2, tokens=16)
+        self.host = machine()
+
+    def test_header_bounds(self):
+        self.assertEqual(self.model.layers, (32, 32, 32))
+        self.assertEqual(self.model.path, models.resolve(str(self.model.path)))
+        for data in (
+            b"",
+            b"GGUF",
+            b"ABCD",
+            self.model.path.read_bytes()[:-32],
+            struct.pack("<4sIQQQ", b"GGUF", 3, 20, 1, 1 << 60),
+        ):
+            self.model.path.write_bytes(data)
+            with self.assertRaises(ValueError):
+                models.inspect(self.model.path)
+
+    def test_split_rejected(self):
+        with self.assertRaisesRegex(ValueError, "un solo archivo"):
+            models.inspect(tiny(self.model.path, split=2))
+
+    def test_format_compatibility_copy_is_narrow_and_bit_exact(self):
+        path = tiny(self.model.path, arch="qwen35", sections=[11, 11, 10])
+        original = path.read_bytes()
+        m = models.inspect(path)
+        self.assertTrue(m.rope_offset)
+        converted = adapt(m, self.host, lambda s: None)
+        self.assertEqual(path.read_bytes(), original)
+        self.assertNotEqual(converted.path, path)
+        self.assertEqual(original[m.head :], converted.path.read_bytes()[converted.head :])
+        self.assertEqual(converted.rope_offset, 0)
+        self.assertEqual(adapt(m, self.host, lambda s: None), converted)
+        for dims in ([11, 11, 9], [11, 11, 10, 0]):
+            other = models.inspect(tiny(path, arch="qwen35", sections=dims))
+            self.assertIs(adapt(other, self.host, lambda s: None), other)
+
+    def test_exact_names_only(self):
+        folder = self.root / "models" / "qwen4"
+        folder.mkdir(parents=True)
+        dst = tiny(folder / "custom-bf16.gguf")
+        self.assertEqual(models.resolve("qwen4:custom-bf16"), dst)
+        with self.assertRaises(LookupError):
+            models.resolve("qwen4:custom-nvfp4")
+
+    def test_ollama_manifest_and_adapter(self):
+        top = self.root / "ollama"
+        folder = top / "manifests/registry.ollama.ai/library/example"
+        folder.mkdir(parents=True)
+        (top / "blobs").mkdir()
+        path = tiny(top / "blobs" / ("sha256-" + "a" * 64))
+        layer = dict(
+            mediaType="application/vnd.ollama.image.model",
+            digest="sha256:" + "a" * 64,
+            size=path.stat().st_size,
+        )
+        tag = folder / "test"
+        tag.write_text(json.dumps(dict(layers=[layer])))
+        self.assertEqual(models.resolve("example:test"), path)
+        tag.write_text(
+            json.dumps(dict(layers=[layer, dict(mediaType="application/vnd.ollama.image.adapter")]))
+        )
+        self.assertNotIn("example:test", models.catalog())
+        layer["digest"] = "../../unexpected"
+        tag.write_text(json.dumps(dict(layers=[layer])))
+        self.assertNotIn("example:test", models.catalog())
+
+    def test_sparse_and_dense(self):
+        M = models.MIB
+        moe = replace(
+            self.model,
+            arch="gpt-oss",
+            size=60000 * M + self.model.head,
+            layers=(20000 * M,) * 3,
+            output=0,
+            expert_bytes=58000 * M,
+            experts=128,
+            active=4,
+        )
+        ps = planner.candidates(moe, self.host, 2048)
+        self.assertTrue(ps and all(p.gpu_cache and p.ram_cache for p in ps))
+        self.assertIn("--cpu-moe", ps[0].args(self.host.options))
+        self.assertFalse(planner.candidates(moe, replace(self.host, options=set()), 2048))
+        self.assertFalse(planner.candidates(replace(moe, arch="other"), self.host, 2048))
+
+    def test_shared_memory_is_not_doubled(self):
+        M = models.MIB
+        dense = replace(self.model, size=12000 * M + self.model.head, layers=(4000 * M,) * 3)
+        host = machine(ram=10000)
+        self.assertTrue(planner.candidates(dense, host, 2048))
+        self.assertFalse(planner.candidates(dense, replace(host, shared=True), 2048))
+
+    def test_parallel_devices_and_cpu(self):
+        plans = planner.candidates(self.model, machine(2), 2048)
+        self.assertIn("--tensor-split", plans[0].args(machine(2).options))
+        self.assertEqual(len(plans[0].devices), 2)
+        (cpu,) = planner.candidates(self.model, machine(0), 2048)
+        self.assertFalse(cpu.devices)
+        self.assertIn("none", cpu.args({"--device"}))
+        self.assertFalse(planner.candidates(self.model, machine(ram=500, gpu=500), 2048))
+        with self.assertRaises(ValueError):
+            planner.candidates(self.model, self.host, 8192)
+
+    def test_parser(self):
+        ds = hardware.devices("Available devices:\n  Vulkan0: GPU model (16000 MiB, 9000 MiB free)\n")
+        self.assertEqual(ds, [hardware.Device("Vulkan0", "GPU model", 16000, 9000)])
+
+    def test_cache_key(self):
+        def key(h):
+            return tuning.fingerprint(h, self.model, self.opts)
+
+        initial = key(self.host)
+        self.assertEqual(initial, key(machine(ram=20000, gpu=14500)))
+        for new in [
+            machine(2),
+            replace(self.host, version="new"),
+            replace(self.host, cpu="other"),
+            replace(self.host, engine_id="new"),
+            replace(self.host, nvidia=[["GPU", "bus", "driver", 9000, 49]]),
+        ]:
+            self.assertNotEqual(initial, key(new))
+        self.assertNotEqual(
+            initial, tuning.fingerprint(self.host, self.model, dict(self.opts, context=4096))
+        )
+        with self.model.path.open("r+b") as f:
+            f.seek(-1, 2)
+            f.write(b"a")
+        self.assertNotEqual(initial, key(self.host))
+
+    def test_lock_excludes_another_process_and_is_reusable(self):
+        with tuning.reserve():
+            with self.assertRaises(RuntimeError):
+                tuning.reserve()
+        tuning.reserve().close()
+
+    def test_placement_readback(self):
+        plan = planner.candidates(self.model, self.host, 2048)[0]
+        log = self.root / "log"
+        log.write_text(
+            f"offloaded {plan.layers}/4 layers\nGPU0 model buffer size = 99 MiB\nGPU0 model buffer size = 1 MiB\n"
+        )
+        self.assertEqual(engine.placement(log, plan)["weights_mib"]["GPU0"], 100)
+        with self.assertRaises(ValueError):
+            engine.placement(log, replace(plan, layers=99))
+        with self.assertRaises(ValueError):
+            engine.placement(log, replace(plan, gpu_cache=6000))
+
+    def test_plan_is_offline(self):
+        with (
+            patch.object(cli, "probe", return_value=self.host),
+            patch.object(cli, "locate", return_value="engine"),
+            patch.object(cli, "calibrate", side_effect=AssertionError),
+            patch.object(cli, "pull", side_effect=AssertionError),
+            contextlib.redirect_stdout(io.StringIO()) as capture,
+        ):
+            self.assertEqual(cli.main([str(self.model.path), "--plan", "--json"]), 0)
+            self.assertTrue(json.loads(capture.getvalue())["candidates"])
+        self.assertFalse((self.root / "profiles").exists())
+
+    def sample(self, plan, score=1, letter="a"):
+        metrics = dict(first_ms=score, wall_ms=score * 10, prompt_tps=100, decode_tps=50 / score)
+        r = dict(metrics, output=letter * 64)
+        return dict(
+            median=metrics,
+            warmup=r,
+            rows=[r, r],
+            load_s=0.1,
+            plan=plan.record(),
+            placement={},
+            cost_mib=dict(ram=1, commit=1),
+        )
+
+    def test_select_tamper_reuse_and_refresh(self):
+        def fake(exe, host, m, p, opts):
+            return self.sample(p, score=p.layers)
+
+        def run(**kw):
+            return tuning.calibrate(None, self.host, self.model, self.opts, lambda s: None, **kw)
+
+        with (
+            patch.object(tuning, "measure_plan", side_effect=fake) as trials,
+            patch.object(tuning, "memory", return_value=self.host.ram),
+        ):
+            plan, row, data, used = run()
+            self.assertFalse(used)
+            self.assertEqual(len(data["results"]), 2)
+            self.assertLess(plan.layers, data["results"][0]["plan"]["layers"])
+            self.assertTrue(run()[3])
+            self.assertEqual(trials.call_count, 2)
+            self.assertFalse(run(refresh=True)[3])
+            (path,) = (self.root / "profiles").glob("*.json")
+            path.write_text("broken")
+            self.assertFalse(run()[3])
+            doc = json.loads(path.read_bytes())
+            doc["content"]["results"][0]["plan"]["layers"] = 1337
+            path.write_text(json.dumps(doc))
+            self.assertFalse(run()[3])
+            self.assertEqual(trials.call_count, 8)
+
+    def test_rejects_mismatched_response(self):
+        def different(exe, host, m, p, opts):
+            return self.sample(p, score=p.layers, letter=str(p.layers))
+
+        with (
+            patch.object(tuning, "measure_plan", side_effect=different),
+            patch.object(tuning, "memory", return_value=self.host.ram),
+        ):
+            _, _, data, _ = tuning.calibrate(None, self.host, self.model, self.opts, lambda s: None)
+        self.assertEqual(len(data["results"]), 1)
+        self.assertGreaterEqual(len(data["discarded"]), 1)
+
+    def test_bad_cache_does_not_inject_arguments(self):
+        plan = planner.candidates(self.model, self.host, 2048)[0]
+        row = self.sample(plan)
+        row["plan"]["devices"] = ["--server"]
+        self.assertIsNone(tuning.best(dict(protocol=self.opts, results=[row]), [plan], self.host))
+
+    def test_remembers_tiered_cache_when_headroom_improves(self):
+        M = models.MIB
+        moe = replace(
+            self.model,
+            arch="gpt-oss",
+            size=60000 * M + self.model.head,
+            layers=(20000 * M,) * 3,
+            output=0,
+            expert_bytes=58000 * M,
+            experts=128,
+            active=4,
+        )
+        start = machine(ram=17500)
+        larger = machine(ram=22000)
+
+        def run(host):
+            with patch.object(tuning, "memory", return_value=host.ram):
+                return tuning.calibrate(None, host, moe, self.opts, lambda s: None)
+
+        with patch.object(
+            tuning, "measure_plan", side_effect=lambda e, h, m, p, o: self.sample(p)
+        ) as trials:
+            p, _, _, fresh = run(start)
+            self.assertFalse(fresh)
+            self.assertNotEqual(p, planner.candidates(moe, larger, 2048)[0])
+            self.assertEqual(p, run(larger)[0])
+            self.assertEqual(trials.call_count, 2)
+            self.assertNotIn(p, planner.candidates(moe, machine(ram=14000), 2048, [p.record()]))
+            malformed = dict(p.record(), gpu_cache="--api-key")
+            self.assertNotIn(p, planner.candidates(moe, larger, 2048, [malformed]))
+
+    def test_remembers_dense_and_split_profiles(self):
+        M = models.MIB
+        model = replace(self.model, size=20000 * M + self.model.head, layers=(1000 * M,) * 20)
+        for n in (1, 2):
+            small = machine(devices=n, gpu=8000)
+            larger = machine(devices=n, gpu=12000)
+            p = planner.candidates(model, small, 2048)[0]
+            self.assertNotIn(p, planner.candidates(model, larger, 2048))
+            self.assertIn(p, planner.candidates(model, larger, 2048, [p.record()]))
+            self.assertNotIn(
+                p, planner.candidates(model, machine(devices=n, gpu=4000), 2048, [p.record()])
+            )
+
+    def test_interactive_confirmation_and_cancel(self):
+        plan = planner.candidates(self.model, self.host, 2048)[0]
+        row = self.sample(plan)
+        row["placement"] = dict(weights_mib={"GPU0": 1})
+        evidence = dict(key="signature", protocol=self.opts, measured_at=10, results=[row], discarded=[])
+        with (
+            patch.object(cli, "probe", return_value=self.host),
+            patch.object(cli, "locate", return_value="engine"),
+            patch.object(cli, "calibrate", return_value=(plan, row, evidence, True)),
+            patch.object(cli, "serve") as serve,
+            patch.object(cli, "enough", return_value=True),
+            patch.object(cli, "fingerprint", return_value="signature"),
+            patch.object(cli.sys, "stdin") as stdin,
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            stdin.isatty.return_value = True
+            with patch("builtins.input", return_value="n"):
+                self.assertEqual(cli.main([str(self.model.path)]), 0)
+            serve.assert_not_called()
+            with patch("builtins.input", side_effect=["s", "hola", ""]):
+                self.assertEqual(cli.main([str(self.model.path)]), 0)
+            serve.return_value.__enter__.return_value.chat.assert_called_once_with("hola")
+            stdin.isatty.return_value = False
+            with patch("builtins.input", side_effect=AssertionError):
+                self.assertEqual(cli.main([str(self.model.path)]), 0)
+            serve.assert_called_once()
+
+    def test_incomplete_stream_and_warmup(self):
+        session = engine.Session(1, "dummy")
+        with patch.object(session, "stream", return_value=iter([{"content": "x"}])):
+            with self.assertRaises(ValueError):
+                session.measure(0, 16)
+        with patch.object(
+            session,
+            "stream",
+            return_value=iter(
+                [
+                    {
+                        "content": "x",
+                        "stop": True,
+                        "timings": dict(predicted_n=1, prompt_n=1, prompt_ms=1, predicted_ms=1),
+                    }
+                ]
+            ),
+        ):
+            with self.assertRaises(ValueError):
+                session.measure(0, 16)
+
+    def test_failure_saves_no_winner(self):
+        with (
+            patch.object(tuning, "measure_plan", side_effect=RuntimeError("test")),
+            patch.object(tuning, "memory", return_value=self.host.ram),
+        ):
+            with self.assertRaisesRegex(ValueError, "Ninguna prueba"):
+                tuning.calibrate(None, self.host, self.model, self.opts, lambda s: None)
+        self.assertFalse((self.root / "profiles").exists())
