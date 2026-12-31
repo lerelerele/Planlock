@@ -4,7 +4,7 @@ Este piloto ejecuta Qwen2.5 Coder 32B Q4_K_M, una copia de GPT-OSS 20B MXFP4 y G
 
 ## Inicio local
 
-Abre **Iniciar-Planlock.cmd**. La opción 1 abre Qwen con la configuración validada. La 2 usa GPT-OSS 20B y prioriza colocar todos los expertos en la GPU si hay margen. La 3 fuerza la caché de GPU, RAM y lectura del disco. La 4 abre GPT-OSS 120B con el perfil validado más rápido que permita la memoria libre. La 5 sale del menú. Si falla la comprobación de memoria o cambian los pesos, el controlador o el motor, revisa el aviso antes de repetir. No se cierran programas ajenos.
+Abre **Iniciar-Planlock.cmd**. La opción 1 abre Qwen con la configuración validada. La 2 usa GPT-OSS 20B y prioriza colocar todos los expertos en la GPU si hay margen. La 3 fuerza la caché de GPU, RAM y lectura del disco. La 4 abre GPT-OSS 120B con el perfil validado de menor tiempo mediano en las listas de prueba que permita la memoria libre. La 5 sale del menú. Si falla la comprobación de memoria o cambian los pesos, el controlador o el motor, revisa el aviso antes de repetir. No se cierran programas ajenos.
 
 Cada pregunta es independiente. El contexto es de 2.048 tokens y la salida está limitada a 256 tokens. Pulsa Intro con la línea vacía para salir y liberar el modelo. El servidor temporal escucha en la dirección local de bucle invertido con una clave aleatoria de sesión y sin interfaz web. El lanzador borra su registro temporal al salir normalmente. El motor queda instalado en la carpeta de datos y no requiere que esté abierta la aplicación Ollama.
 
@@ -27,10 +27,11 @@ El selector comprueba tres muestras de memoria, temperatura y ocupación. Una ve
 | Perfil | Caché solicitada en GPU | Caché solicitada en RAM | VRAM libre inicial | RAM libre inicial |
 |---|---:|---:|---:|---:|
 | Equilibrado | 11 GiB | 12 GiB | 14,5 GiB | 19 GiB |
-| Automático | Según llama.cpp | Según llama.cpp | 14 GiB | 18 GiB |
+| Intermedio | 10 GiB | 12 GiB | 13,5 GiB | 19 GiB |
+| Automático en GPU | Según llama.cpp | 8 GiB | 14 GiB | 18 GiB |
 | Ligero | 9 GiB | 6 GiB | 12,5 GiB | 13 GiB |
 
-También se exige margen de memoria comprometida y se usa el consumo observado para comprobar el siguiente arranque. Las reservas se redondean a expertos completos. La configuración automática puede variar al cambiar los recursos disponibles. Si las condiciones de inicio dejan de cumplirse, Planlock intenta el siguiente perfil validado.
+El lanzador cruza el consumo observado con los recursos libres al arrancar. Exige una previsión de al menos 3 GiB de RAM libre, 3 GiB de margen de memoria comprometida y 640 MiB de VRAM libre tras la carga. La estimación no garantiza que otras aplicaciones conserven ese margen. Las reservas se redondean a expertos completos. En la compilación b13815, el motor añade una posición de protección al tamaño de la caché en GPU cuando la CPU no calcula fallos de caché. La caché en RAM solo incluye las posiciones utilizables. El perfil automático deja 1.536 MiB de margen al dimensionar la GPU y solicita 8 GiB de caché en RAM. La capacidad obtenida puede variar al cambiar los recursos disponibles. Si las condiciones de inicio dejan de cumplirse, Planlock intenta el siguiente perfil validado.
 
 La auditoría contrasta las cuatro continuaciones con el resultado esperado, incluido el arranque en frío. La mediana utiliza las últimas tres. Una pregunta adicional en español verifica que el chat devuelve 55 al sumar los enteros del 1 al 10. Se mide el tiempo hasta el primer texto visible, incluido el tiempo interno de razonamiento. Las demás velocidades proceden de las continuaciones de listas. Los contadores de lectura de Windows incluyen todas las lecturas del proceso entre el envío y el final de una petición. La confirmación de lectura directa se obtiene del registro del motor. El contador por sí solo no mide el tráfico físico exclusivo del NVMe.
 
@@ -42,17 +43,17 @@ Para una instalación nueva, usa una carpeta de datos vacía en el NVMe con al m
 $D = Join-Path $env:TEMP 'Planlock-120B'
 python engine19.py "$D\engine"
 python fetch120.py "$D\120b" --workers 12
-python gpt120.py $D "$D\120b" equilibrado automatico ligero --wait 1200
+python gpt120.py $D "$D\120b" equilibrado ligero intermedio automatico --wait 1200
 python lanzar.py $D --modelo gpt120
 ```
 
-Para repetir la calibración, indica una carpeta de salida nueva y conserva la anterior. Al validar los resultados puedes copiar los tres registros JSON y selection.json a la carpeta 120b del modelo. Los registros de texto del motor pueden contener rutas locales. El ZIP de resultados los excluye.
+Para repetir la calibración, indica una carpeta de salida nueva y conserva la anterior. Al validar los resultados puedes copiar los cuatro registros JSON y selection.json a la carpeta 120b del modelo. Los registros de texto del motor pueden contener rutas locales. El ZIP de resultados los excluye.
 
 La comprobación de resultados ya medidos funciona en cualquier equipo con Python 3.10 o posterior. En el paquete de resultados se ejecuta desde E019.
 
 ```sh
 python -m unittest test_local test_120b
-python gpt120.py ../data ../data/120b equilibrado automatico ligero --audit
+python gpt120.py ../data ../data/120b equilibrado ligero intermedio automatico --audit
 ```
 
 ## Decisión y límites

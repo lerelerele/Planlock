@@ -63,8 +63,13 @@ def select_experts(root, exe, tiered):
     raise ValueError("No hay memoria disponible para la configuración medida")
 
 
-def answer(url, question):
-    chat(url, question, emit=True)
+def answer(url, question, *, timed=False):
+    if timed:
+        print("Procesando la pregunta. La primera respuesta puede tardar un minuto.", flush=True)
+    stats, _ = chat(url, question, emit=True)
+    if timed:
+        print(f"Primer texto en {stats['first_visible_ms']/1000:.1f} s"
+              f" · respuesta completa en {stats['wall_ms']/1000:.1f} s", flush=True)
 
 
 def launch(root, question=None, model="qwen", tiered=False):
@@ -81,7 +86,10 @@ def launch(root, question=None, model="qwen", tiered=False):
         key,path,mode=select_experts(root,exe,tiered)
     else:
         key,path,mode=select(root,exe)
-    print("Cargando",model,"· configuración",key,"· contexto 2048 · --load-mode",mode,flush=True)
+    if monitor:
+        print("Cargando el modelo · contexto de 2.048 tokens · salida de hasta 256 tokens",flush=True)
+    else:
+        print("Cargando",model,"· configuración",key,"· contexto 2048 · --load-mode",mode,flush=True)
     with tempfile.TemporaryDirectory() as tmp:
         log = Path(tmp)/"run.log"
         with serve(exe,path,key,log,mode,monitor=monitor,startup_timeout=360 if monitor else 160) as (url,elapsed):
@@ -93,7 +101,7 @@ def launch(root, question=None, model="qwen", tiered=False):
                 print(f"Caché de expertos en GPU {cache['gpu_mib']/1024:.2f} GiB y RAM {cache['host_mib']/1024:.2f} GiB")
             print(f"Listo en {elapsed/1000:.1f} segundos. Cada pregunta es independiente. Pulsa Intro para salir.")
             if question:
-                answer(url,question)
+                answer(url,question,timed=monitor is not None)
             else:
                 while True:
                     try:
@@ -103,7 +111,7 @@ def launch(root, question=None, model="qwen", tiered=False):
                     if not message:
                         break
                     require(safe(resources()),"Margen insuficiente. Se cierra el motor.")
-                    answer(url,message)
+                    answer(url,message,timed=monitor is not None)
 
 
 if __name__=="__main__":

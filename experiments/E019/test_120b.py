@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 import fetch120
-from gpt120 import allowed, check_cache, expected, observe, PROFILES, review, MODEL, BINARY
+from gpt120 import allowed, fits_again, check_cache, expected, observe, PROFILES, review, MODEL, BINARY
 from inventory19 import GIB, MIB
 from monitor19 import critical
 from native19 import args_for, chat, ExpertCache
@@ -71,9 +71,18 @@ class LargeTests(unittest.TestCase):
         self.assertTrue(critical(dict(b,vram_free=32*MIB)))
         self.assertFalse(critical(b))
 
+    def test_desktop_reserve(self):
+        before = dict(available(),busy=False,ram_free=20*GIB)
+        low = dict(before,ram_free=2*GIB)
+        self.assertFalse(fits_again("equilibrado",before,before,low))
+        self.assertTrue(fits_again("equilibrado",dict(before,ram_free=21*GIB),before,low))
+        self.assertTrue(fits_again("intermedio",before,before,dict(low,ram_free=5*GIB)))
+        self.assertFalse(fits_again("intermedio",dict(before,busy=True),before,low))
+
     def test_arguments(self):
         self.assertEqual(args_for(ExpertCache(6144,2048)),args_for("moe_tiers"))
-        self.assertEqual(args_for(PROFILES["automatico"]),["--moe-cache-fit"])
+        self.assertEqual(args_for(PROFILES["automatico"]),
+                         ["--moe-cache-fit","--fit-target","1536","--moe-cache-host-mib","8192"])
         for bad in (0,-1,True,"12"):
             with self.assertRaises(ValueError):
                 ExpertCache(1024,bad)
@@ -92,9 +101,9 @@ class LargeTests(unittest.TestCase):
         self.assertEqual(stats["finish"],"stop")
 
     def test_log(self):
-        lines = """I impl: Vulkan0 MoE cache size = 11257.03 MiB for 58092.19 MiB of host experts
-I impl: Vulkan_Host MoE host cache size = 12279.00 MiB, 0.00 MiB of it pageable
-I impl: 36 layers, mxfp4: 893 slots
+        lines = """I impl: Vulkan0 MoE cache size = 11257.88 MiB for 58092.19 MiB of host experts
+I impl: Vulkan_Host MoE host cache size = 12279.03 MiB, 0.00 MiB of it pageable
+I impl: 36 layers, mxfp4: 892 slots
 I impl: 36 layers, host: 974 slots
 opened with unbuffered I/O
 reading the uploaded experts with direct I/O"""
@@ -103,7 +112,10 @@ reading the uploaded experts with direct I/O"""
             log.write_text(lines)
             cache = observe(log)
         self.assertTrue(cache["direct"])
-        self.assertEqual(cache["gpu_slots"],893)
+        self.assertEqual(cache["gpu_slots"],892)
+        check_cache("equilibrado",cache)
+        with self.assertRaises(ValueError):
+            check_cache("equilibrado",dict(cache,gpu_slots=893))
         with self.assertRaises(ValueError):
             check_cache("equilibrado",dict(cache,direct=False))
 
@@ -117,7 +129,7 @@ reading the uploaded experts with direct I/O"""
                      output_sha256=expected(i),tokens=24,eval_ms=2300,tps=24000/2300,
                      server_tps=10,wall_ms=2700,ttft_ms=400,prompt_tokens=63,cached=0,
                      read_bytes=1000000,read_ops=4) for i in range(4)]
-        cache = dict(direct=True,gpu_slots=893,host_slots=974,source_mib=58092.19,
+        cache = dict(direct=True,gpu_slots=892,host_slots=974,source_mib=58092.19,
                      gpu_mib=893*58092.19/4608,host_mib=974*58092.19/4608)
         return dict(key="equilibrado",info=info,runtime=cfg,mode="mmap",before=[state]*3,ready=state,
                     resources=[state]*4,rows=rows,load_ms=15000,placement=dict(offloaded=[37,37]),

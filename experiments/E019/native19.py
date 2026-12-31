@@ -124,6 +124,8 @@ def args_for(key):
         return ["--fit","on"]
     if isinstance(key, int):
         return ["--fit","off","-ngl",str(key)]
+    if key=="moe_fit_8g":
+        return ["--moe-cache-fit","--fit-target","1536","--moe-cache-host-mib","8192"]
     if key=="moe_auto":
         return ["--moe-cache-fit"]
     if key=="moe_tiers":
@@ -147,7 +149,7 @@ def serve(exe, path, key, log, mode='mmap', *, monitor=None, startup_timeout=160
     start=time.perf_counter()
     env=dict(os.environ, LLAMA_API_KEY=_LOCAL_TOKEN)
     env.pop("LLAMA_MOE_CACHE_DIRECT_IO",None)
-    if key=="moe_tiers" or isinstance(key, ExpertCache):
+    if key in ("moe_tiers","moe_fit_8g") or isinstance(key, ExpertCache):
         env["LLAMA_MOE_CACHE_DIRECT_IO"]="1"
     with log.open("xb") as f:
         proc=subprocess.Popen(args,cwd=exe.parent,stdin=subprocess.DEVNULL,stdout=f,stderr=f,

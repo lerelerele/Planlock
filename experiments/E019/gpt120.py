@@ -22,8 +22,9 @@ MODEL = "gpt-oss:120b"
 QUESTION = "En Python, ¿cuánto vale sum(range(1,11))? Responde solo con el número."
 PROFILES = {
     "equilibrado": ExpertCache(11264, 12288),
-    "automatico": "moe_auto",
+    "automatico": "moe_fit_8g",
     "ligero": ExpertCache(9216, 6144),
+    "intermedio": ExpertCache(10240, 12288),
 }
 INPUTS = [0, 1, 2, 3]
 
@@ -103,10 +104,13 @@ def check_cache(name, observed):
             58090 <= r["source_mib"] <= 58245, "Número de expertos inesperado")
     for tier in ("gpu", "host"):
         mib = r[tier+"_mib"]
-        require(abs(r[tier+"_slots"]*r["source_mib"]/(36*128) - mib) < 1,
+        # b13815 reserves one extra device slot beyond the LRU (zero CPU share).
+        # The host tier allocates only the usable slots.
+        allocated = r[tier+"_slots"] + int(tier == "gpu")
+        require(abs(allocated*r["source_mib"]/(36*128) - mib) < 0.02,
                 "Tamaño y número de expertos incoherentes")
-        if name != "automatico":
-            requested = getattr(PROFILES[name], tier+"_mib")
+        if name != "automatico" or tier == "host":
+            requested = 8192 if name=="automatico" else getattr(PROFILES[name], tier+"_mib")
             require(0 <= requested-mib < 16, "El motor no respetó la caché solicitada")
 
 
@@ -206,6 +210,12 @@ def compare(folder, names):
     return dict(order=order, hardware=hardware, runtime=first["runtime"], results=results)
 
 
+def fits_again(name, b, before, minimum):
+    # Leave additional desktop headroom even if the calibration itself was valid.
+    margins = {"vram_free": 640*MIB, "ram_free": 3*GIB, "commit_free": 3*GIB}
+    return allowed(name, b) and all(b[k] >= before[k]-minimum[k]+v for k,v in margins.items())
+
+
 def select(root, exe):
     folder = root/"120b"
     require((folder/NAME).is_file() and (folder/"verified120.json").is_file(),
@@ -221,8 +231,7 @@ def select(root, exe):
     for name in report["order"]:
         row = report["results"][name]
         original = budget(read(folder/(name+".json"))["before"])
-        margins = {"vram_free": 640*MIB, "ram_free": 2*GIB, "commit_free": 3*GIB}
-        if allowed(name,b) and all(b[k] >= original[k]-row["monitor"][k]+v for k,v in margins.items()):
+        if fits_again(name, b, original, row["monitor"]):
             return name, path
     raise ValueError("No queda memoria suficiente para los perfiles validados o la GPU está ocupada.")
 
