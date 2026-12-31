@@ -106,6 +106,7 @@ class Model:
     index_end: int = 0
     table: int = 0
     kv_heads: tuple = ()
+    types: tuple = ()  # (tensor type code, bytes)
 
     @property
     def weights(self):
@@ -181,11 +182,12 @@ def inspect(path):
             "Alineación GGUF inválida",
         )
         table = f.tell()
-        offsets = []
+        offsets, kinds = [], {}
         for _ in range(count):
             name, dims = string(), number("I")
             require(1 <= dims <= 4, "Dimensión GGUF inválida")
-            skip(8 * dims + 4)
+            skip(8 * dims)
+            kinds[name] = number("I")
             offsets.append((number("Q"), name))
         index_end = f.tell()
         start = (index_end + align - 1) // align * align
@@ -202,9 +204,11 @@ def inspect(path):
         offsets[0][0] == 0 and len(set(k for _, k in offsets)) == count, "Índice de tensores inválido"
     )
     layers = [0] * blocks
+    types = {}
     output = experts = 0
     for (offset, name), (end, _) in zip(offsets, offsets[1:] + [(size - start, "")], strict=True):
         require(offset % align == 0 and offset < end, "Tensores GGUF truncados o solapados")
+        types[kinds[name]] = types.get(kinds[name], 0) + end - offset
         match = re.match(r"blk\.(\d+)\.", name)
         if match:
             idx = int(match[1])
@@ -239,6 +243,7 @@ def inspect(path):
         index_end,
         table,
         kv_heads,
+        tuple(sorted(types.items())),
     )
 
 

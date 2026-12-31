@@ -1,6 +1,7 @@
 """Offline checks for the inference CLI. No GPU, models, Ollama or network required."""
 
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -11,11 +12,11 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
-from planlock import cli, engine, hardware, models, planner, tuning
+from planlock import cli, engine, hardware, integrity, models, planner, tuning, workloads
 from planlock.compat import adapt
 
 
-def tiny(path, *, arch="toy", blocks=3, sections=None, split=1):
+def tiny(path, *, arch="toy", blocks=3, sections=None, split=1, kind=0):
     def string(s):
         return struct.pack("<Q", len(s)) + s.encode()
 
@@ -38,7 +39,7 @@ def tiny(path, *, arch="toy", blocks=3, sections=None, split=1):
                 struct.pack("<IQ", 5, len(sections)) + b"".join(struct.pack("<i", v) for v in sections),
             )
         )
-    index = b"".join(string(f"blk.{i}.w") + struct.pack("<IQIQ", 1, 8, 0, 32 * i) for i in range(blocks))
+    index = b"".join(string(f"blk.{i}.w") + struct.pack("<IQIQ", 1, 8, kind, 32 * i) for i in range(blocks))
     header = struct.pack("<4sIQQ", b"GGUF", 3, blocks, len(fields)) + b"".join(fields) + index
     path.write_bytes(header + bytes(-len(header) % 32) + b"w" * (32 * blocks))
     return path
@@ -84,7 +85,7 @@ class Offline(unittest.TestCase):
         env.start()
         self.addCleanup(env.stop)
         self.model = models.inspect(tiny(self.root / "local file.gguf"))
-        self.opts = dict(context=2048, metric="balanced", limit=2, rounds=2, tokens=16)
+        self.opts = dict(context=2048, limit=2, rounds=2, tokens=16)
         self.host = machine()
 
     def test_header_bounds(self):
@@ -242,13 +243,16 @@ class Offline(unittest.TestCase):
             self.assertTrue(json.loads(capture.getvalue())["candidates"])
         self.assertFalse((self.root / "profiles").exists())
 
-    def sample(self, plan, score=1, letter="a"):
-        metrics = dict(first_ms=score, wall_ms=score * 10, prompt_tps=100, decode_tps=50 / score)
-        r = dict(metrics, output=letter * 64)
+    def sample(self, plan, score=1, letter="a", text="b", names=workloads.WORKLOADS, **scores):
+        uses = {}
+        for name in names:
+            n = scores.get(name, score)
+            metrics = dict(first_ms=n, wall_ms=n * 10, prompt_tps=100, decode_tps=50 / n)
+            r = dict(metrics, output=text * 64, prompt_tokens=9)
+            uses[name] = dict(median=metrics, rows=[r, r])
         return dict(
-            median=metrics,
-            warmup=r,
-            rows=[r, r],
+            control=[letter * 64] * 2,
+            workloads=uses,
             load_s=0.1,
             plan=plan.record(),
             placement={},
@@ -348,7 +352,8 @@ class Offline(unittest.TestCase):
         plan = planner.candidates(self.model, self.host, 2048)[0]
         row = self.sample(plan)
         row["placement"] = dict(weights_mib={"GPU0": 1})
-        evidence = dict(key="signature", protocol=self.opts, measured_at=10, results=[row], discarded=[])
+        protocol = dict(self.opts, workloads=list(workloads.WORKLOADS))
+        evidence = dict(key="signature", protocol=protocol, measured_at=10, results=[row], discarded=[])
         with (
             patch.object(cli, "probe", return_value=self.host),
             patch.object(cli, "locate", return_value="engine"),
@@ -400,3 +405,120 @@ class Offline(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Ninguna prueba"):
                 tuning.calibrate(None, self.host, self.model, self.opts, lambda s: None)
         self.assertFalse((self.root / "profiles").exists())
+
+    def calibrate(self, fake, **kw):
+        with (
+            patch.object(tuning, "measure_plan", side_effect=fake) as trials,
+            patch.object(tuning, "memory", return_value=self.host.ram),
+        ):
+            result = tuning.calibrate(None, self.host, self.model, self.opts, lambda s: None, **kw)
+        return result, trials.call_count
+
+    def test_each_profile_can_prefer_another_placement_without_measuring_again(self):
+        def fake(exe, host, m, p, opts):
+            full = p.layers == 4
+            return self.sample(p, chat=1 if full else 2, codigo=5, documentos=9 if full else 3)
+
+        (auto, _, data, _), trials = self.calibrate(fake)
+        self.assertEqual((trials, len(data["results"])), (2, 2))
+        chosen = {"auto": auto}
+        for name in workloads.WORKLOADS:
+            (chosen[name], _, _, cached), trials = self.calibrate(fake, profile=name)
+            self.assertTrue(cached)
+            self.assertEqual(trials, 0)
+        self.assertEqual(chosen["chat"].layers, 4)
+        self.assertLess(chosen["documentos"].layers, 4)
+        # 1 * 5 * 9 against 2 * 5 * 3. Long uses must not hide the short ones.
+        self.assertEqual(chosen["auto"], chosen["documentos"])
+        self.assertEqual(cli.winners(data["results"], "balanced")["chat"], chosen["chat"].record())
+
+    def test_a_single_profile_measures_only_its_use(self):
+        def fake(exe, host, m, p, opts):
+            self.assertEqual(opts["workloads"], ["chat"])
+            return self.sample(p, names=opts["workloads"])
+
+        (_, _, data, _), trials = self.calibrate(fake, profile="chat")
+        self.assertEqual(trials, 2)
+        self.assertEqual(self.calibrate(fake, profile="chat")[1], 0)
+        self.assertEqual(list(cli.winners(data["results"], "balanced")), ["chat"])
+
+    def test_different_free_text_is_reported_but_not_discarded(self):
+        def fake(exe, host, m, p, opts):
+            return self.sample(p, text=str(p.layers))
+
+        (_, _, data, _), _ = self.calibrate(fake)
+        self.assertEqual(len(data["results"]), 2)
+        self.assertEqual(tuning.differences(data["results"]), (6, 6))
+
+    def test_messages_fit_every_context(self):
+        for context in (256, 512, 2048, 8192, 131072):
+            for name in workloads.WORKLOADS:
+                texts = set()
+                for index in range(3):
+                    for ratio in (1.5, 3, 5):
+                        text, output = workloads.message(
+                            name, index, context, lambda s, r=ratio: int(len(s) / r) + 1
+                        )
+                        self.assertLess(len(text) / ratio + output, context)
+                    texts.add(text)
+                self.assertEqual(len(texts), 3)
+        target, _ = workloads.budget("documentos", 8192)
+        text, _ = workloads.message("documentos", 0, 8192, lambda s: len(s) // 3)
+        self.assertGreater(len(text) // 3, target * 0.9)
+
+    def test_weights_are_verified_in_full(self):
+        path = tiny(self.root / "big.gguf", blocks=8000)
+        model, log = models.inspect(path), []
+        report = integrity.verify(model, log.append)
+        self.assertEqual(report["sha256"], hashlib.sha256(path.read_bytes()).hexdigest())
+        self.assertEqual(report["reference"], "propia")
+        with patch.object(integrity, "sha256", side_effect=AssertionError):
+            self.assertEqual(integrity.verify(model, log.append), report)
+        with self.assertRaisesRegex(ValueError, "huella esperada"):
+            integrity.verify(model, log.append, expected="0" * 64)
+        # Damage a byte that the quick identity does not read and restore the dates it does.
+        before = models.file_id(path)
+        with path.open("r+b") as f:
+            f.seek(path.stat().st_size // 2 + 100000)
+            f.write(b"X")
+        with patch.object(integrity, "file_id", return_value=before):
+            self.assertEqual(integrity.verify(model, log.append), report)
+            with self.assertRaisesRegex(ValueError, "corrupción"):
+                integrity.verify(model, log.append, force=True)
+
+    def test_ollama_digest_is_the_reference(self):
+        path = tiny(self.root / "x")
+        value = hashlib.sha256(path.read_bytes()).hexdigest()
+        good = path.rename(self.root / ("sha256-" + value))
+        report = integrity.verify(models.inspect(good), lambda s: None)
+        self.assertEqual(report["reference"], "publicada")
+        bad = tiny(self.root / ("sha256-" + "a" * 64))
+        with self.assertRaisesRegex(ValueError, "huella esperada"):
+            integrity.verify(models.inspect(bad), lambda s: None)
+
+    def test_precision_must_match_the_name(self):
+        for name, wanted in {
+            "qwen4:35b-a3b-dflash2-nvfp4": "NVFP4",
+            "C:\\models-f32\\qwen-bf16.gguf": "BF16",
+            "model:7b-fp16": "F16",
+            "model:7b-instruct-q4_K_M": "Q4_K",
+            "gpt-oss:20b": None,
+        }.items():
+            self.assertEqual(integrity.requested(name), wanted)
+        log = []
+        nvfp4 = models.inspect(tiny(self.root / "n.gguf", kind=40))
+        self.assertEqual(integrity.check_precision("m:nvfp4", nvfp4, False, log.append), {"NVFP4": 100})
+        with self.assertRaisesRegex(ValueError, "BF16.*NVFP4"):
+            integrity.check_precision("m:bf16", nvfp4, False, log.append)
+        self.assertFalse(log)
+        integrity.check_precision("m:bf16", nvfp4, True, log.append)
+        integrity.check_precision("m:q4_k_m", nvfp4, False, log.append)
+        self.assertEqual(len(log), 2)
+
+    def test_verify_command_needs_no_engine(self):
+        with (
+            patch.object(cli, "locate", side_effect=AssertionError),
+            contextlib.redirect_stdout(io.StringIO()) as capture,
+        ):
+            self.assertEqual(cli.main([str(self.model.path), "--verify", "--json"]), 0)
+        self.assertEqual(json.loads(capture.getvalue())["precision"], {"F32": 100})

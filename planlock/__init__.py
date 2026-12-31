@@ -1,3 +1,3 @@
 """Planlock's local inference CLI, independent of the preregistered training study."""
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"

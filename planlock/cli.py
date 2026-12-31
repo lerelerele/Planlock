@@ -4,6 +4,7 @@ import argparse
 import http.client
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -12,10 +13,12 @@ from . import __version__
 from .compat import adapt
 from .engine import serve
 from .hardware import locate, probe
+from .integrity import check_precision, precision, verify
 from .models import catalog, inspect, require, resolve
 from .planner import candidates
 from .provision import pull, setup
-from .tuning import calibrate, enough, fingerprint, reserve
+from .tuning import calibrate, differences, enough, fingerprint, reserve, score
+from .workloads import PROFILES
 
 
 def parser():
@@ -32,6 +35,9 @@ def parser():
     )
     mode.add_argument("--plan", action="store_true", help="Solo estimar repartos, sin cargar los pesos")
     mode.add_argument("--bench", action="store_true", help="Mostrar el benchmark y salir")
+    mode.add_argument(
+        "--verify", action="store_true", help="Volver a leer todos los pesos, comprobar su huella y salir"
+    )
     mode.add_argument("--ask", metavar="TEXTO", help="Ejecutar una consulta y salir")
     mode.add_argument("--run", action="store_true", help="Abrir el chat sin pedir confirmación")
     p.add_argument(
@@ -42,16 +48,31 @@ def parser():
     p.add_argument(
         "--refresh", action="store_true", help="Repetir la medición sin usar el perfil guardado"
     )
+    p.add_argument(
+        "--profile",
+        choices=tuple(PROFILES),
+        default="auto",
+        help="Uso principal. auto equilibra chat, código y documentos",
+    )
+    p.add_argument("--sha256", metavar="HUELLA", help="Huella SHA-256 que deben tener los pesos")
+    p.add_argument(
+        "--accept-precision",
+        action="store_true",
+        help="Continuar aunque los pesos no tengan la precisión que indica el nombre",
+    )
     p.add_argument("--context", type=int, default=2048, help="Contexto en tokens (2048)")
     p.add_argument(
         "--rounds",
         type=int,
         default=2,
         choices=range(1, 11),
-        help="Repeticiones por reparto tras calentar",
+        help="Repeticiones de cada uso por reparto",
     )
     p.add_argument(
-        "--tokens", type=int, default=16, choices=(8, 16, 24, 32, 64), help="Tokens por prueba"
+        "--tokens",
+        type=int,
+        choices=(8, 16, 24, 32, 64, 128),
+        help="Tokens generados por prueba (48 en chat y código, 24 en documentos)",
     )
     p.add_argument(
         "--limit", type=int, default=2, choices=range(1, 7), help="Máximo de repartos válidos a medir"
@@ -92,6 +113,7 @@ def describe(host, model):
         file_type=model.file_type,
         file_bytes=model.size,
         blocks=len(model.layers),
+        precision=precision(model),
         experts=model.experts,
         active_experts=model.active,
         ram_free_mib=host.ram.free,
@@ -102,30 +124,66 @@ def describe(host, model):
     )
 
 
+def label(plan):
+    name = "+".join(plan["devices"]) or "CPU"
+    if plan["gpu_cache"]:
+        return name + f" · caché GPU/RAM {plan['gpu_cache']}/{plan['ram_cache']} MiB"
+    return name + (f" · {plan['layers']} capas" if plan["layers"] else "")
+
+
+def winners(results, metric):
+    """Fastest measured placement for each kind of use, before checking the free memory."""
+    names = list(results[0]["workloads"])
+    if len(names) > 1:
+        names.insert(0, "auto")
+    return {n: min(results, key=lambda r: score(r, metric, n))["plan"] for n in names}
+
+
+def show_integrity(report):
+    source = {
+        "publicada": "coincide con la publicada por Ollama",
+        "indicada": "coincide con la indicada",
+        "propia": "registrada en este equipo, sin referencia externa",
+    }[report["reference"]]
+    print(f"Pesos · SHA-256 {report['sha256'][:16]}… {source}")
+    kinds = " · ".join(f"{name} {share:g} %" for name, share in list(report["precision"].items())[:4])
+    print("Precisión del archivo, sin modificar ·", kinds)
+
+
 def render(result):
-    print("\nBenchmark · continuación numérica · mediana tras calentamiento")
+    print("\nBenchmark · mediana con el modelo ya cargado")
     print(
         "Medición guardada" if result["cached"] else "Medición nueva",
         time.strftime("%Y-%m-%d %H:%M", time.localtime(result["measured_at"])),
     )
     p = result["protocol"]
-    print(f"Contexto {p['context']} · {p['rounds']} pruebas de {p['tokens']} tokens por reparto")
-    print(
-        f"{'Reparto':<57} {'Carga':>8} {'1er token':>10} {'Entrada':>10} {'Generación':>12} {'Total':>10}"
-    )
+    print(f"Contexto {p['context']} · {p['rounds']} pruebas de cada uso por reparto")
     for trial in result["results"]:
-        plan, med = trial["plan"], trial["median"]
-        label = "+".join(plan["devices"]) or "CPU"
-        if plan["gpu_cache"]:
-            label += f" · caché GPU/RAM {plan['gpu_cache']}/{plan['ram_cache']} MiB"
-        elif plan["layers"]:
-            label += f" · {plan['layers']} capas"
-        mark = "*" if plan == result["selected"] else " "
-        print(
-            f"{mark} {label:<55} {trial['load_s']:>7.1f}s {med['first_ms']:>8.0f}ms "
-            f"{med['prompt_tps']:>10.1f} {med['decode_tps']:>12.2f} {med['wall_ms']:>8.0f}ms"
-        )
-    print("Entrada y generación en tokens/s · el total excluye la carga.")
+        mark = "*" if trial["plan"] == result["selected"] else " "
+        print(f"\n{mark} {label(trial['plan'])} · carga {trial['load_s']:.1f} s")
+        print(f"  {'Uso':<12} {'Tokens':>7} {'1er token':>11} {'Entrada':>9} {'Generación':>11} {'Total':>10}")
+        for name, use in trial["workloads"].items():
+            med = use["median"]
+            size = max(r["prompt_tokens"] for r in use["rows"])
+            print(
+                f"  {name:<12} {size:>7} {med['first_ms']:>9.0f}ms {med['prompt_tps']:>9.1f} "
+                f"{med['decode_tps']:>11.2f} {med['wall_ms']:>8.0f}ms"
+            )
+    print("\nEntrada y generación en tokens/s · el total excluye la carga.")
+    if len(result["results"]) > 1:
+        fastest = result["fastest"]
+        if all(plan == next(iter(fastest.values())) for plan in fastest.values()):
+            print("El mismo reparto es el más rápido en todos los usos medidos.")
+        else:
+            for name, plan in fastest.items():
+                print(f"Más rápido en {name} · {label(plan)}")
+        changed, total = result["different_answers"]
+        if changed:
+            print(
+                f"Aviso · {changed} de {total} respuestas largas cambian según el reparto. "
+                "El control numérico coincide."
+            )
+    print(f"Perfil · {result['profile']}")
     obs = result["observed"]
     print("Elegido ·", result["label"])
     print(
@@ -139,6 +197,7 @@ def render(result):
             f"Caché de expertos · GPU {obs['gpu_cache_mib'] / 1024:.2f} GiB · RAM "
             f"{obs['ram_cache_mib'] / 1024:.2f} GiB · lectura directa de disco"
         )
+    show_integrity(result["integrity"])
     if len(result["results"]) == 1:
         print("Un solo reparto válido. No se ha demostrado ventaja sobre otra configuración.")
     if result["discarded"]:
@@ -152,6 +211,14 @@ def main(argv=None):
         p.error("--json no abre el chat")
     if args.pull and (args.plan or args.list or args.setup or not args.model):
         p.error("--pull requiere un modelo y no se admite en la vista previa")
+    if args.verify and not args.model:
+        p.error("--verify requiere un modelo")
+    if args.sha256 is not None:
+        args.sha256 = args.sha256.strip().lower().removeprefix("sha256:")
+        if not re.fullmatch("[0-9a-f]{64}", args.sha256):
+            p.error("--sha256 requiere 64 cifras hexadecimales")
+        if args.plan or not args.model:
+            p.error("--sha256 requiere un modelo y no se comprueba en la vista previa")
     if args.ask is not None and not args.ask.strip():
         p.error("Escribe una pregunta")
     interactive = sys.stdin.isatty() and not args.json
@@ -179,6 +246,14 @@ def main(argv=None):
             pull(args.model)
             path = resolve(args.model)
         model = inspect(path)
+        kinds = check_precision(args.model, model, args.accept_precision, log)
+        if args.verify:
+            report = dict(verify(model, log, True, args.sha256), precision=kinds)
+            if args.json:
+                print(json.dumps(report, ensure_ascii=False))
+            else:
+                show_integrity(report)
+            return 0
         try:
             exe = locate()
         except FileNotFoundError:
@@ -220,15 +295,17 @@ def main(argv=None):
                 if not plans:
                     log("No hay ningún reparto con margen suficiente.")
             return 0 if plans else 2
+        checked = verify(model, log, expected=args.sha256)
         model = adapt(model, host, log)
         options = dict(
-            metric=args.metric,
             context=args.context,
             rounds=args.rounds,
             tokens=args.tokens,
             limit=args.limit,
         )
-        plan, row, data, cached = calibrate(exe, host, model, options, log, args.refresh)
+        plan, row, data, cached = calibrate(
+            exe, host, model, options, log, args.refresh, args.metric, args.profile
+        )
         result = dict(
             data,
             system=overview,
@@ -236,6 +313,11 @@ def main(argv=None):
             selected=plan.record(),
             label=plan.label,
             observed=row["placement"],
+            profile=args.profile,
+            metric=args.metric,
+            fastest=winners(data["results"], args.metric),
+            different_answers=differences(data["results"]),
+            integrity=dict(checked, precision=kinds),
         )
         result["measured_at"] = row.get("measured_at", data["measured_at"])
         if args.json:
@@ -247,7 +329,7 @@ def main(argv=None):
         # The user can wait arbitrarily long at the prompt.
         current = probe(exe)
         require(
-            fingerprint(current, model, options) == data["key"] and enough(plan, current, row),
+            fingerprint(current, model, data["protocol"]) == data["key"] and enough(plan, current, row),
             "El equipo, el modelo o la memoria disponible han cambiado. Repite el comando.",
         )
         log("Cargando la configuración seleccionada…")

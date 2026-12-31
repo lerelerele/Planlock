@@ -17,6 +17,7 @@ from pathlib import Path
 
 from .hardware import graphics, memory, samples, server_env
 from .models import require
+from .workloads import message
 
 
 class Watch:
@@ -103,8 +104,13 @@ class Session:
         except (OSError, http.client.HTTPException, ValueError):
             return False
 
-    def stream(self, route, body):
-        with self.request(route, body) as r:
+    def call(self, route, body):
+        with self.request(route, body, timeout=60) as r:
+            require(r.status == 200, f"El motor rechazó la petición (HTTP {r.status})")
+            return json.load(r)
+
+    def stream(self, route, body, timeout=180):
+        with self.request(route, body, timeout) as r:
             require(r.status == 200, f"El motor rechazó la petición (HTTP {r.status})")
             for line in r:
                 if not line.startswith(b"data:"):
@@ -117,11 +123,26 @@ class Session:
                 yield item
 
     def measure(self, index, length):
+        """Numeric continuation. A control for equal answers, not a sample of real use."""
         n = 2300 + index * 11
         prompt = (
             f"# sample {index:04d} in Python\n# Continue this list of consecutive integers up to {n + 80}.\n"
             "values = [" + ", ".join(str(n + i) for i in range(10)) + ","
         )
+        return self.complete(prompt, length)
+
+    def workload(self, name, index, context, tokens=None):
+        text, length = message(
+            name,
+            index,
+            context,
+            lambda s: len(self.call("/tokenize", dict(content=s))["tokens"]),
+            tokens,
+        )
+        chat = dict(messages=[dict(role="user", content=text)])
+        return self.complete(self.call("/apply-template", chat)["prompt"], length, 900)
+
+    def complete(self, prompt, length, timeout=180):
         body = dict(
             prompt=prompt,
             n_predict=length,
@@ -133,7 +154,7 @@ class Session:
         )
         tic = time.monotonic()
         pieces, first, final = [], None, None
-        for item in self.stream("/completion", body):
+        for item in self.stream("/completion", body, timeout):
             if item.get("content"):
                 if not pieces:
                     first = time.monotonic()
@@ -158,6 +179,7 @@ class Session:
             wall_ms=round(elapsed * 1000, 3),
             prompt_tps=round(1000 * t["prompt_n"] / t["prompt_ms"], 3),
             decode_tps=round(1000 * length / t["predicted_ms"], 3),
+            prompt_tokens=t["prompt_n"],
             output=hashlib.sha256(answer.encode()).hexdigest(),
         )
 
@@ -279,18 +301,25 @@ class Incompatible(ValueError):
     """A different memory split cannot repair a model format mismatch."""
 
 
-def benchmark(session, rounds, length):
-    warmup = session.measure(0, length)
-    rows = [session.measure(i + 1, length) for i in range(rounds)]
-    median = {
-        k: round(statistics.median(r[k] for r in rows), 3)
-        for k in ("first_ms", "wall_ms", "prompt_tps", "decode_tps")
-    }
+METRICS = ("first_ms", "wall_ms", "prompt_tps", "decode_tps")
+
+
+def benchmark(session, options):
+    """Two control answers, then every kind of use with the model already loaded."""
+    control = [session.measure(i, 16)["output"] for i in range(2)]
+    uses = {}
+    for name in options["workloads"]:
+        rows = [
+            session.workload(name, i, options["context"], options["tokens"])
+            for i in range(options["rounds"])
+        ]
+        uses[name] = dict(
+            rows=rows, median={k: round(statistics.median(r[k] for r in rows), 3) for k in METRICS}
+        )
     return dict(
         load_s=session.load_s,
         placement=session.placement,
-        rows=rows,
-        median=median,
-        warmup=warmup,
+        control=control,
+        workloads=uses,
         minimum_free_mib=dict(session.watch.low),
     )
