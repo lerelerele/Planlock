@@ -609,15 +609,22 @@ campos idénticos, el mapa suma sus ocurrencias en una sola clave.
   `PE_dense` (`AllGather` y `ReduceScatter` sobre `product(dp_s,cp)` y
   `AllReduce` sobre `dp_r`) y a las dos del `PE_moe` (`AllGather` y
   `ReduceScatter` sobre `dp_s`). La calibración observó 13 pesos distintos de
-  anchura `D` en cada modelo de depuración con `L = 6`. Las seis
-  normalizaciones de anchura `Rkv` del `PE_moe` tienen otra firma y no entran
-  en esta clave.
+  anchura `D` en cada modelo de depuración con `L = 6`, en un proceso CPU con
+  pesos FP32 y atención SDPA. Las seis normalizaciones de anchura `Rkv` del
+  `PE_moe` tienen otra firma y no entran en esta clave.
 - `2·L - L_moe` corresponde, en el `PE_moe`, al `ReduceScatter` de activación
   `RowLinear → Opaque` sobre `tp`: la proyección de salida de la atención de
   cada bloque (`L`) y la proyección de salida de la rama FFN dense de los
   bloques sin MoE (`L - L_moe`). La calibración reprodujo por separado las
   siete proyecciones del modelo de depuración (`L = 6`, `L_moe = 5`) y registró
-  un `ReduceScatter` por proyección y proceso.
+  un `ReduceScatter` por proyección y proceso. Esa reproducción aisló cada
+  proyección con dos procesos CPU y Gloo e impuso la partición de entrada; no
+  es la ejecución nativa.
+
+La forma sintáctica canónica de ambas es la escrita en la lista: `2·L + 1`
+y `2·L - L_moe`. Formas algebraicamente equivalentes, como `L + (L - L_moe)`,
+no son multiplicidades válidas, porque `⊖` (§1.1) compara expresiones
+sintácticamente.
 
 Estas dos expresiones son sumas de términos ya admitidos y no autorizan otras
 composiciones: cualquier otra colisión de familias sigue exigiendo una
@@ -1161,6 +1168,14 @@ cobertura_posible    = 1 − FUERA_DE_PE / 30
    `L_dense`, y entrada/salida de expertos compartidos para `L_moe`. Router y
    expertos enrutados conservan el shard de secuencia con EP y no introducen
    otra colectiva TP.
+
+   Son ocho filas de familia y siete claves de huella: la salida MLA (`L`) y la
+   salida del FFN dense (`L_dense = L - L_moe`) tienen los siete campos
+   idénticos y colapsan en una plantilla con multiplicidad `2·L - L_moe`
+   (§1.7). Por la misma regla, las filas de parámetro y gradiente de las
+   normalizaciones de bloque y de la normalización final colapsan con
+   `2·L + 1`. Tras el colapso, el mapa candidato tiene 28 plantillas en
+   `PE_dense` (34 filas de familia) y 41 en `PE_moe` (44 filas).
 
    El cruce `framework_template_coverage_audit` exige que cada evento simbólico
    FSDP, HSDP y pipeline tenga al menos una expansión de siete campos con el
