@@ -406,6 +406,14 @@ The `sealed/` directory contains the deblinding maps and must remain private
 until the blind review is complete. Do not copy it into this repository or
 publish it alongside the blinded pairs.
 
+## E0.10 process groups on Windows
+
+The [Windows A1 replay](docs/E010/A1-Windows.md) compares the registered
+eight-rank Gloo run against the original E0.10 vocabulary archive. Run
+`python scripts/e0_vocab_replay.py <run> <reference>` for each saved round.
+The reference can be the original structural ZIP or its vocabulary subset.
+This check does not require PyTorch and cannot qualify a native NCCL trace.
+
 ## Native collective trace
 
 `scripts/e0_native_trace.py` runs the unmodified trainer of the pinned
