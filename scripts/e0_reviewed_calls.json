@@ -1,0 +1,65 @@
+{
+  "torchtitan/models/common/decoder_sharding.py": {
+    "colwise_config": {
+      "ShardingConfig(state_shardings={'weight': dense_param_placement(tp=spmd.S(0)), 'bias': dense_param_placement(tp=spmd.S(0))}, out_src_shardings=dense_activation_placement(tp=spmd.S(-1)))": 72
+    },
+    "norm_config": {
+      "ShardingConfig(state_shardings=state, in_src_shardings={'input': activation}, out_src_shardings=activation)": 112
+    },
+    "pre_lm_head_norm_config": {
+      "ShardingConfig(state_shardings={'weight': dense_param_placement(tp=spmd.R if enable_sp else spmd.I)}, in_src_shardings={'input': activation}, out_src_shardings=activation, out_dst_shardings=dense_activation_placement(tp=spmd.R))": 132
+    },
+    "rowwise_config": {
+      "ShardingConfig(state_shardings={'weight': dense_param_placement(tp=spmd.S(1)), 'bias': dense_param_placement(tp=spmd.R)}, out_src_shardings=dense_activation_placement(tp=spmd.P), out_dst_shardings=out_dst)": 91
+    },
+    "set_decoder_sharding_config": {
+      "ShardingConfig(state_shardings={'weight': dense_param_placement(tp=spmd.S(0))}, in_src_shardings={'input': dense_activation_placement(tp=spmd.R)}, in_dst_shardings={'input': dense_activation_placement(tp=spmd.R)}, out_src_shardings=dense_activation_placement(tp=spmd.S(-1)), out_dst_shardings=dense_activation_placement(tp=spmd.S(-1)))": 330,
+      "ShardingConfig(state_shardings={'weight': dense_param_placement(tp=spmd.S(0))}, in_src_shardings={'input': embed_input}, in_dst_shardings={'input': embed_input}, out_src_shardings=embed_out_src, out_dst_shardings=activation_layout, local_map=LocalMapConfig(in_grad_placements=None))": 320
+    },
+    "set_dense_ffn_sharding": {
+      "ShardingConfig(in_src_shardings={'x': attn_x_layout}, in_dst_shardings={'x': dense_activation_placement(tp=spmd.R)})": 288,
+      "ShardingConfig(state_shardings=w2_config.state_shardings)": 297
+    },
+    "set_gqa_attention_sharding": {
+      "ShardingConfig(in_src_shardings={'x_BLD': attn_x_layout}, in_dst_shardings={'x_BLD': dense_activation_placement(tp=spmd.R)})": 192,
+      "ShardingConfig(state_shardings=wo_config.state_shardings)": 219,
+      "ShardingConfig(state_shardings={'cache': dense_param_placement(tp=spmd.R)})": 202
+    },
+    "set_gqa_inner_attention_local_map": {
+      "ShardingConfig(in_src_shardings={'q_BLNH': q_placements, 'k_BLNH': kv_src_placements, 'v_BLNH': kv_src_placements}, in_dst_shardings={'q_BLNH': q_placements, 'k_BLNH': kv_dst_placements, 'v_BLNH': kv_dst_placements}, out_src_shardings=out_src, local_map=LocalMapConfig(in_grad_placements=(q_placements, kv_grad_placements, kv_grad_placements)))": 247
+    }
+  },
+  "torchtitan/models/common/moe_sharding.py": {
+    "_moe_sharding_config": {
+      "ShardingConfig(state_shardings={'expert_bias_E': dense_param_placement(tp=spmd.R), 'tokens_per_expert_E': _tokens_per_expert_placement(enable_ep=enable_ep)}, in_src_shardings={'x_BLD': sp_layout}, in_dst_shardings={'x_BLD': desired_input_layout}, out_src_shardings=output_layout, out_dst_shardings=sp_layout)": 287
+    },
+    "_routed_experts_sharding_configs": {
+      "ShardingConfig(in_src_shardings={'x_BLD': pre_experts_input_layout, 'topk_scores_BLK': experts_input_layout, 'topk_expert_ids_BLK': experts_input_layout, 'num_local_tokens_per_expert_E': tokens_per_expert_layout}, in_dst_shardings={'x_BLD': experts_input_layout, 'topk_scores_BLK': experts_input_layout, 'topk_expert_ids_BLK': experts_input_layout, 'num_local_tokens_per_expert_E': tokens_per_expert_layout}, out_src_shardings=experts_output_layout, out_dst_shardings=desired_experts_output_layout, local_map=LocalMapConfig(in_grad_placements=(experts_input_grad_layout, experts_input_grad_layout, experts_input_grad_layout, tokens_per_expert_layout)))": 235,
+      "ShardingConfig(state_shardings=state_shardings)": 263
+    },
+    "_router_sharding_config": {
+      "ShardingConfig(state_shardings=state, in_src_shardings={'input': dense_activation_placement(tp=spmd.R)}, in_dst_shardings={'input': dense_activation_placement(tp=spmd.R)}, out_src_shardings=dense_activation_placement(tp=spmd.R), out_dst_shardings=dense_activation_placement(tp=spmd.R))": 114,
+      "ShardingConfig(state_shardings=state, in_src_shardings={'input': input_layout}, in_dst_shardings={'input': dense_sequence_parallel_placement()}, out_src_shardings=dense_sequence_parallel_placement(), out_dst_shardings=dense_sequence_parallel_placement())": 106
+    },
+    "_shared_expert_colwise_config": {
+      "ShardingConfig(state_shardings={'weight': dense_param_placement(tp=spmd.S(0)), 'bias': dense_param_placement(tp=spmd.S(0))}, in_src_shardings={'input': dense_activation_placement(tp=spmd.R)}, in_dst_shardings={'input': dense_activation_placement(tp=spmd.R)}, out_src_shardings=dense_activation_placement(tp=spmd.S(2)), out_dst_shardings=dense_activation_placement(tp=spmd.S(2)))": 130
+    },
+    "_shared_expert_rowwise_config": {
+      "ShardingConfig(state_shardings={'weight': dense_param_placement(tp=spmd.S(1)), 'bias': dense_param_placement(tp=spmd.R)}, in_src_shardings={'input': dense_activation_placement(tp=spmd.S(2))}, out_src_shardings=dense_activation_placement(tp=spmd.P), out_dst_shardings=output_layout)": 149
+    },
+    "_shared_experts_sharding_configs": {
+      "ShardingConfig(in_src_shardings={'x': input_layout}, in_dst_shardings={'x': desired_input_layout})": 184
+    }
+  },
+  "torchtitan/models/deepseek_v3/sharding.py": {
+    "_set_deepseek_v3_layer_sharding": {
+      "ShardingConfig(in_src_shardings={'x': attn_x_layout}, in_dst_shardings={'x': dense_activation_placement(tp=spmd.R)})": 98,
+      "ShardingConfig(state_shardings={'cache': dense_param_placement(tp=spmd.R)})": 106,
+      "ShardingConfig(state_shardings={'weight': dense_param_placement(tp=spmd.R)})": 112
+    },
+    "_set_deepseek_v3_mtp_sharding": {
+      "ShardingConfig(in_src_shardings={'mtp_input_valid_mask': dense_activation_placement(tp=spmd.R)}, in_dst_shardings={'mtp_input_valid_mask': activation})": 173,
+      "ShardingConfig(state_shardings={'weight': dense_param_placement(tp=spmd.R)}, in_src_shardings={'input': activation}, out_src_shardings=activation)": 186
+    }
+  }
+}
