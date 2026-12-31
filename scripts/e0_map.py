@@ -14,6 +14,8 @@ SUFFIX = "_seven_field_templates"
 EXPECTED = {"dense_framework": 27, "moe_framework": 32, "pipeline": 2,
             "moe_dispatch": 3, "dense_activation": 6, "moe_tp_activation": 8}
 TERMS = {"1", "L", "2*L", "L_moe", "2*L_moe", "L-L_moe", "2*(L-L_moe)", "P-1"}
+# Sums of admitted terms that §1.7 names since the 2026-12-31 amendment.
+MERGED = {"2*L+1", "2*L-L_moe"}
 MANIFEST = Path(__file__).resolve().parents[1] / "e0-manifest-candidate.json"
 
 
@@ -47,7 +49,8 @@ def build(inv):
     result = dict(reference_sha=REFERENCE_SHA, manifest_sha256=inv["manifest_sha256"],
                   status="CANDIDATE_ONLY", e0_closed=False, e6_computed=False,
                   pending=["runtime path reconciliation", "calibration dry run",
-                           "multiplicity review", "final manifest and E6"], pes={})
+                           "native confirmation of merged multiplicities",
+                           "final manifest and E6"], pes={})
     groups = {pe: defaultdict(list) for pe in ("PE_dense", "PE_moe")}
     for family, count in EXPECTED.items():
         rows = inv[family+SUFFIX]
@@ -77,7 +80,7 @@ def build(inv):
                 expr = "2*L-L_moe"
             else:
                 raise ValueError(f"Unreviewed collision {terms}")
-            rows.append(dict(template=t, proposed=expr, in_v14=expr in TERMS,
+            rows.append(dict(template=t, proposed=expr, in_v14=expr in TERMS | MERGED,
                              review=len(sources)>1, origins=sources))
             opaque = sum(t[x]=="Opaque" for x in ("producer_role","consumer_role"))
             counts["both_opaque"] += int(opaque == 2)

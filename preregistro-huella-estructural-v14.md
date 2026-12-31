@@ -583,7 +583,8 @@ condición de payload ya la expresa `transicion != NONE`.
 ### 1.7 Multiplicidad
 
 Colapso por índice estructural repetido, con multiplicidad simbólica: `L`,
-`2·L`, `L_moe`, `2·L_moe`, `L - L_moe`, `2·(L-L_moe)`, `P - 1`, `1`.
+`2·L`, `2·L + 1`, `L_moe`, `2·L_moe`, `L - L_moe`, `2·(L-L_moe)`,
+`2·L - L_moe`, `P - 1`, `1`.
 
 `2·L` se añadió durante E0 al descomponer el `FeedForward` SwiGLU del PE dense:
 `w1` y `w3` tienen la misma plantilla estructural en cada capa (ambos son
@@ -596,6 +597,34 @@ su familia densa o dispersa, respectivamente.
 
 `2·(L-L_moe)` aplica el mismo colapso a `w1/w3` de la región FFN dense del
 `PE_moe`, cuya anchura `Fd` difiere de la anchura experta `F`.
+
+`2·L + 1` y `2·L - L_moe` se añadieron durante E0 (enmienda del 2026-12-31,
+anterior a la firma y sin consultar ningún PR de la población) por la misma
+regla de colapso: cuando varias familias producen una plantilla con los siete
+campos idénticos, el mapa suma sus ocurrencias en una sola clave.
+
+- `2·L + 1` corresponde a los pesos `RMSNorm` de anchura `D`: las dos
+  normalizaciones de cada bloque (`2·L`) y la normalización final (`1`). Se
+  aplica a las tres plantillas de parámetro y gradiente de normalización del
+  `PE_dense` (`AllGather` y `ReduceScatter` sobre `product(dp_s,cp)` y
+  `AllReduce` sobre `dp_r`) y a las dos del `PE_moe` (`AllGather` y
+  `ReduceScatter` sobre `dp_s`). La calibración observó 13 pesos distintos de
+  anchura `D` en cada modelo de depuración con `L = 6`. Las seis
+  normalizaciones de anchura `Rkv` del `PE_moe` tienen otra firma y no entran
+  en esta clave.
+- `2·L - L_moe` corresponde, en el `PE_moe`, al `ReduceScatter` de activación
+  `RowLinear → Opaque` sobre `tp`: la proyección de salida de la atención de
+  cada bloque (`L`) y la proyección de salida de la rama FFN dense de los
+  bloques sin MoE (`L - L_moe`). La calibración reprodujo por separado las
+  siete proyecciones del modelo de depuración (`L = 6`, `L_moe = 5`) y registró
+  un `ReduceScatter` por proyección y proceso.
+
+Estas dos expresiones son sumas de términos ya admitidos y no autorizan otras
+composiciones: cualquier otra colisión de familias sigue exigiendo una
+enmienda expresa antes de la firma o, después de ella, `HUELLA_NO_DERIVABLE`.
+Su asignación a las plantillas citadas sigue sujeta a la conciliación con la
+ejecución nativa de §8.3.3; si la traza nativa muestra otros consumidores u
+otras distribuciones, la enmienda se revisa antes de cerrar E0.
 
 Un cambio en el **valor** de un símbolo no es cambio de plan. Un cambio en la
 **expresión** sí lo es.
