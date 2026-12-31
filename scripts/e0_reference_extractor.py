@@ -17,6 +17,7 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 from e0_manifest import validate as validate_manifest
+from e0_explicit import analyze
 
 REFERENCE_SHA = "9a711521ac2973fe230a3f38efc6aedfc7d1f9c6"
 
@@ -642,23 +643,141 @@ def dotted_name(node: ast.AST) -> str:
     return ""
 
 
+class _ImportScope(ast.NodeVisitor):
+    """Recognize unambiguous direct imports without executing reference code."""
+
+    def __init__(self, scope: ast.AST) -> None:
+        self.bindings: dict[str, str | None] = {}
+        self.direct = set(getattr(scope, "body", []) if not isinstance(scope, ast.Lambda) else [])
+        if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            for arg in ast.walk(scope.args):
+                if isinstance(arg, ast.arg):
+                    self.bind(arg.arg, None)
+        if isinstance(scope, ast.Lambda):
+            self.visit(scope.body)
+        else:
+            for stmt in scope.body:
+                self.visit(stmt)
+
+    def bind(self, name: str, target: str | None) -> None:
+        # Conflicting assignments are ambiguous. Never guess which branch ran.
+        if self.bindings.get(name, target) != target:
+            target = None
+        self.bindings[name] = target
+
+    def visit_ImportFrom(self, node):
+        for item in node.names:
+            target = None
+            if node in self.direct and not node.level:
+                if node.module == "importlib" and item.name == "import_module":
+                    target = "importlib.import_module"
+                elif node.module == "torchtitan.protocols.sharding" and item.name == "ShardingConfig":
+                    target = item.name
+                elif (node.module in {"torch.distributed", "torch.distributed._functional_collectives"}
+                      and item.name in COMMUNICATION_NAMES):
+                    target = item.name
+                elif node.module == "torchtitan.protocols" and item.name == "sharding":
+                    target = "torchtitan.protocols.sharding"
+            self.bind(item.asname or item.name, target)
+
+    def visit_Import(self, node):
+        for item in node.names:
+            self.bind(item.asname or item.name.split(".")[0],
+                      item.name if (item.asname or item.name == 'importlib') and node in self.direct else None)
+
+    def visit_Name(self, node):
+        if isinstance(node.ctx, (ast.Store, ast.Del)):
+            self.bind(node.id, None)
+
+    def visit_ExceptHandler(self, node):
+        if node.name:
+            self.bind(node.name, None)
+        self.generic_visit(node)
+
+    def visit_FunctionDef(self, node):
+        self.bind(node.name, None)
+
+    visit_AsyncFunctionDef = visit_ClassDef = visit_FunctionDef
+
+    def visit_Lambda(self, node):
+        pass
+
+    visit_ListComp = visit_SetComp = visit_DictComp = visit_GeneratorExp = visit_Lambda
+
+
 class InventoryVisitor(ast.NodeVisitor):
     def __init__(self, pe: str, source: str, text: str) -> None:
         self.pe = pe
         self.source = source
         self.lines = text.splitlines()
         self.functions: list[str] = []
+        self.scopes = []
         self.candidates: list[Candidate] = []
+        self.calls = []
+
+    def _visit_scope(self, node):
+        self.scopes.append((node, _ImportScope(node).bindings))
+        self.generic_visit(node)
+        self.scopes.pop()
+
+    visit_Module = visit_ClassDef = visit_Lambda = _visit_scope
+
+    def _visit_comp(self, node):
+        bindings = {}
+        self.scopes.append((node, bindings))
+        for gen in node.generators:
+            self.visit(gen.iter)
+            for name in ast.walk(gen.target):
+                if isinstance(name, ast.Name) and isinstance(name.ctx, ast.Store):
+                    bindings[name.id] = None
+            for condition in gen.ifs:
+                self.visit(condition)
+        if isinstance(node, ast.DictComp):
+            self.visit(node.key)
+            self.visit(node.value)
+        else:
+            self.visit(node.elt)
+        self.scopes.pop()
+
+    visit_ListComp = visit_SetComp = visit_DictComp = visit_GeneratorExp = _visit_comp
+
+    def _symbol(self, func):
+        if (isinstance(func, ast.Attribute) and func.attr == "ShardingConfig"
+                and isinstance(func.value, ast.Call)):
+            loader = func.value
+            path = dotted_name(loader.func)
+            root, _, suffix = path.partition(".")
+            binding = next((b[root] for _, b in reversed(self.scopes) if root in b), None)
+            if ((binding == "importlib" and suffix == "import_module")
+                    or (binding == "importlib.import_module" and not suffix)):
+                if len(loader.args) != 1 or loader.keywords or not isinstance(loader.args[0], ast.Constant):
+                    raise ValueError(f"Unresolved dynamic sharding import at {self.source}:{func.lineno}")
+                return "ShardingConfig" if loader.args[0].value == "torchtitan.protocols.sharding" else ""
+            return ""
+        name = dotted_name(func)
+        root, _, suffix = name.partition(".")
+        for index, (scope, bindings) in enumerate(reversed(self.scopes)):
+            if index and isinstance(scope, ast.ClassDef):
+                continue
+            if root not in bindings:
+                continue
+            target = bindings[root]
+            if isinstance(func, ast.Name):
+                return target if target in COMMUNICATION_NAMES or target == "ShardingConfig" else ""
+            if suffix == "ShardingConfig":
+                return "ShardingConfig" if target == "torchtitan.protocols.sharding" else ""
+            break
+        return name
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
         self.functions.append(node.name)
-        self.generic_visit(node)
+        self._visit_scope(node)
         self.functions.pop()
 
     visit_AsyncFunctionDef = visit_FunctionDef
 
     def visit_Call(self, node: ast.Call) -> None:
-        name = dotted_name(node.func)
+        name = self._symbol(node.func)
         leaf = name.rsplit(".", 1)[-1]
         kind = None
         if leaf == "ShardingConfig":
@@ -674,6 +793,7 @@ class InventoryVisitor(ast.NodeVisitor):
             evidence = " ".join(
                 part.strip() for part in self.lines[node.lineno - 1 : end] if part.strip()
             )
+            self.calls.append(node)
             self.candidates.append(
                 Candidate(
                     pe=self.pe,
@@ -784,10 +904,11 @@ def resolve_manifest_conditions(
     return resolved
 
 
-def resolve_candidate_semantics(candidate: Candidate) -> Candidate:
+def resolve_candidate_semantics(candidate: Candidate, *, reference_id: int | None = None) -> Candidate:
     """Resolve reviewed per-declaration branches and boundary transitions."""
     route_status = candidate.route_status
-    key = (Path(candidate.source).name, candidate.enclosing_function, candidate.line)
+    key = (Path(candidate.source).name, candidate.enclosing_function,
+           candidate.line if reference_id is None else reference_id)
     inactive_standard_backend = {
         ("decoder_sharding.py", "set_gqa_attention_sharding", 219),
         ("decoder_sharding.py", "set_dense_ffn_sharding", 297),
@@ -1759,6 +1880,87 @@ def inventory_file(repo: Path, pe: str, relative: str) -> list[Candidate]:
     return visitor.candidates
 
 
+def _forwarders(tree):
+    """Only direct, unique, zero-argument forwarding within this module."""
+    defs = {}
+    uses = {}
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            defs.setdefault(node.name, []).append(node)
+        if isinstance(node, ast.Name):
+            uses[node.id] = uses.get(node.id, 0) + 1
+    owners = {}
+    for caller in tree.body:
+        if not isinstance(caller, ast.FunctionDef) or caller.decorator_list:
+            continue
+        body = caller.body[1:] if ast.get_docstring(caller) is not None else caller.body
+        if len(body) != 1 or not isinstance(body[0], ast.Return):
+            continue
+        call = body[0].value
+        if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Name) or call.args or call.keywords:
+            continue
+        name = call.func.id
+        if uses.get(name) != 1 or len(defs.get(name, [])) != 1:
+            continue
+        helper = defs[name][0]
+        if (helper not in tree.body or not isinstance(helper, ast.FunctionDef)
+                or helper.decorator_list or ast.unparse(helper.args)
+                or len(helper.body) != 1 or not isinstance(helper.body[0], ast.Return)
+                or not isinstance(helper.body[0].value, ast.Call)):
+            continue
+        owners[name] = caller.name
+    return owners
+
+
+def resolved_inventory(repo, pe, relative, reachability):
+    """Match reviewed AST calls and retain actual locations in emitted evidence.
+
+    Catalog values are immutable IDs from the pinned reference, never positions
+    in the file under test. Unknown declarations require review.
+    """
+    text = (repo / relative).read_text(encoding="utf8")
+    tree = ast.parse(text, filename=relative)
+    visitor = InventoryVisitor(pe, relative, text)
+    visitor.visit(tree)
+    owners = _forwarders(tree)
+    catalog = json.loads(Path(__file__).with_name("e0_reviewed_calls.json").read_text(
+        encoding="utf8")).get(relative, {})
+    rows = []
+    for c, call in zip(visitor.candidates, visitor.calls, strict=True):
+        fn = c.enclosing_function
+        route = reachability.get(fn, "UNREACHABLE_STATIC")
+        c = replace(c, route_status=route)
+        if c.kind != "sharding_boundary":
+            rows.append(c)
+            continue
+        owner = owners.get(fn, fn)
+        canonical = ast.Call(func=ast.Name(id="ShardingConfig", ctx=ast.Load()),
+                             args=call.args, keywords=call.keywords)
+        rule = catalog.get(owner, {}).get(ast.unparse(canonical))
+        if rule is None:
+            rows.append(replace(c, status="UNCLASSIFIED_PROTOTYPE", role=None, transition=None,
+                                classification_basis="Unreviewed constructor; inspect runtime path"))
+            continue
+        role, transition, basis = classify_candidate(c.kind, owner)
+        reviewed = resolve_candidate_semantics(replace(
+            c, enclosing_function=owner, role=role, transition=transition,
+            classification_basis=basis, route_status=reachability.get(owner, route),
+            status="RULE_CLASSIFIED_PROTOTYPE" if role or transition else "UNCLASSIFIED_PROTOTYPE"),
+            reference_id=rule)
+        rows.append(replace(reviewed, enclosing_function=fn))
+    return rows
+
+
+def explicit_dispatch_plans(repo: Path) -> dict:
+    relative = "torchtitan/models/common/token_dispatcher.py"
+    tree = ast.parse((repo / relative).read_text(encoding="utf8"), filename=relative)
+    entries = {name: analyze(tree, name) for name in sorted(ROUTE_ROOTS["PE_moe"])
+               if name.endswith("_exchange")}
+    return {"scope": "PE_moe dispatcher only", "source": relative,
+            "status": "review" if any(p["status"] != "ok" for p in entries.values())
+            else "STATIC_ONLY", "entries": entries}
+
+
 def run(
     repo: Path,
     manifest: dict[str, object],
@@ -1776,16 +1978,7 @@ def run(
             pe, reachability, manifest["pes"][pe]
         )
         for relative in files:
-            for candidate in inventory_file(repo, pe, relative):
-                route_status = reachability.get(candidate.enclosing_function, "UNREACHABLE_STATIC")
-                candidates.append(
-                    resolve_candidate_semantics(Candidate(
-                        **{
-                            **asdict(candidate),
-                            "route_status": route_status,
-                        }
-                    ))
-                )
+            candidates.extend(resolved_inventory(repo, pe, relative, reachability))
     by_pe = {
         pe: {
             "files_scanned": len(files),
@@ -1880,6 +2073,7 @@ def run(
         "pe_summary": by_pe,
         "logical_transition_candidates": logical_transitions(candidates),
         "transition_inventory_prototype": transition_inventory(candidates),
+        "explicit_dispatch_v3": explicit_dispatch_plans(repo),
         "framework_transition_candidates": [asdict(item) for item in framework_events],
         "framework_template_coverage_audit": framework_coverage,
         "dense_storage_semantics": [
