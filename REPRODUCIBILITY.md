@@ -394,6 +394,46 @@ The `sealed/` directory contains the deblinding maps and must remain private
 until the blind review is complete. Do not copy it into this repository or
 publish it alongside the blinded pairs.
 
+## Native collective trace
+
+`scripts/e0_native_trace.py` runs the unmodified trainer of the pinned
+reference checkout for one step of a frozen PE and records, per rank, every
+process group (c10d name, owning one-dimensional meshes, global members) and
+every collective call (operation, group, input shapes and dtypes, step, phase
+and the innermost TorchTitan and `torch.distributed` call sites). Calls are
+intercepted at the `ProcessGroup` methods and the `_c10d_functional`
+operators. No dispatch mode is active, because `torch.compile` does not run
+under one. The record is a logical call log, not traffic, timing or memory.
+
+```sh
+PE=PE_moe bash scripts/e0_native_trace_bootstrap.sh
+PE=PE_dense NNODES=8 NODE_RANK=<k> MASTER_ADDR=<node-0-address> \
+  bash scripts/e0_native_trace_bootstrap.sh
+python scripts/e0_native_trace.py --audit <folder-with-all-rank-files>
+```
+
+`PE_moe` needs one node with eight GPUs. `PE_dense` needs 32 GPUs; run the
+command on every node, then copy each node's trace folder into one folder
+before auditing. The audit needs no PyTorch and writes `trace-summary.json`
+with status `NATIVE_NCCL_TRACE_COMPLETE` only when all ranks are present, the
+backend is NCCL, and every call belongs to a registered group. Its claims keep
+`seven_fields_reconciled`, `e6_computed` and `e0_closed` at `false`: the trace
+is the input for reconciling the static templates, not the reconciliation.
+
+`--cpu-smoke-test` rehearses the same path with CPU processes and Gloo. It
+replaces the FlexAttention kernel, makes FSDP divide locally instead of using a
+premultiplied sum, and shortens the sequence to 256 tokens, so its status is
+`CPU_SMOKE_TEST_ONLY` and it is never evidence. On 2026-12-31 the `PE_moe`
+rehearsal (Linux, PyTorch 2.16.0, eight processes) completed one step with
+6,156 recorded calls, 5,608 of them inside the step, none unresolved and none
+in an unlabelled group. With `--dispatch-check`, a dispatch-mode observer saw
+an ordered subset of those calls on every rank. It cannot see collectives that
+DTensor issues from its own dispatch handler or that run in the backward of
+functional collectives, so earlier dispatch-mode counts are lower bounds.
+`PE_dense` was rehearsed only at half size (`dp_replicate=1`, 16 processes),
+which is not the frozen PE, and without the cross-check, because its mask
+builder requires `torch.compile`.
+
 When E0 is closed:
 
 1. record the final SHA-256 digest of `preregistro-huella-estructural-v14.md`;
