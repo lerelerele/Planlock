@@ -70,7 +70,7 @@ Para reconstruir la biblioteca en otra carpeta, build21.ps1 utiliza Visual Studi
 
 ~~~powershell
 $B = Join-Path $env:TEMP ('pl21-build-' + [guid]::NewGuid().ToString('N'))
-.\build21.ps1 -Archive C:\ruta\llama-src.zip -Data $D -Output $B
+.\build21.ps1 -Archive "$D/E021/llama-src.zip" -Data $D -Output $B
 ~~~
 
 Una compilación nueva puede producir otra huella. Para probarla, dirige la variable $E a la carpeta engine de la compilación y calcula su huella antes de repetir las series. La verificación del conjunto original usa la huella fijada en el código. Los únicos modos de la biblioteca del ensayo son el control y la variante 7. El resto de los criterios solo se usan en la simulación.

@@ -142,7 +142,8 @@ if __name__=="__main__":
         s=item["primary"]
         print(name,"pares correctos",s["matched"],"ahorro de expertos leídos",round(s["disk_pct"],2),
               "% · cambio en pasos/s",round(s["speed_pct"],2),"% · supera el criterio",item["passed"])
-    print("Candidato apto para uso opcional",result["qualified"])
+    print("Cumple los criterios para ambas tareas",result["qualified"])
+    print("Cumple el criterio de chat por separado",result["groups"]["check"]["passed"])
     if args.repeat:
         retest=verify_repeat(args.reference,args.folder,args.save,args.library)
         print("Repetición exacta de contadores",retest["identical_steps"],
