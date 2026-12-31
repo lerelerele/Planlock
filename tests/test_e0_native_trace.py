@@ -24,7 +24,7 @@ def write_trace(folder, *, backend="nccl", smoke=False, world=8, mutate=None):
     (folder / "run-node0.json").write_text(json.dumps(run))
     for rank in range(world):
         pair = [rank - rank % 2, rank - rank % 2 + 1]
-        data = dict(schema=1, rank=rank, world_size=8, backend=backend, torch="2.16.0",
+        data = dict(schema=3, rank=rank, world_size=8, backend=backend, torch="2.16.0",
                     cpu_smoke_test=smoke, steps=1, unresolved=0,
                     groups={"0": dict(labels=["world"], members=list(range(8))),
                             "5": dict(labels=["tp"], members=pair)},

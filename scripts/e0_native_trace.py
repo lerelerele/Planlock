@@ -122,7 +122,7 @@ def audit(folder):
     ranks, digests = {}, {}
     for path in sorted(folder.glob("rank*.json")):
         data = json.loads(path.read_bytes())
-        if data["schema"] != 1 or data["rank"] in ranks or path.name != f"rank{data['rank']}.json":
+        if data["schema"] != 3 or data["rank"] in ranks or path.name != f"rank{data['rank']}.json":
             raise ValueError(f"unexpected rank file {path.name}")
         ranks[data["rank"]] = data
         digests[path.name] = hashlib.sha256(path.read_bytes()).hexdigest()

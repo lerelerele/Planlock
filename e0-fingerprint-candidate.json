@@ -1,0 +1,6098 @@
+{
+ "reference_sha": "9a711521ac2973fe230a3f38efc6aedfc7d1f9c6",
+ "manifest_sha256": "5fab96c2a14b9858179082ca7f5a26ebe6bc051f08da4c1d7d98d24fee357af2",
+ "status": "COMPLETE_CANDIDATE",
+ "e0_closed": false,
+ "e6_computed": false,
+ "base_fingerprints": {
+  "PE_dense": "04cc16b4fd1ab3367d898f20322f128ae596addc26c33ef24b553f9a37652b9e",
+  "PE_moe": "2b208f869a58dc411b7c72c48090025c6e2cfbc09b400c4d207cb878f5beb0a7"
+ },
+ "open_decisions": {
+  "fork": "One gathered tensor feeds operators of different roles: the MLA input goes to wq (ColLinear) and wkv_a (TPReplicatedLinear). v14 has no rule. The archived role Attention does not meet its own guard of §1.3.1.",
+  "loss_chunks": "The loss runs in 8 sequence chunks. They are collapsed like microbatches, but §1.8 Q2 names only microbatches.",
+  "auxiliary": "Gradient norm, expert bias, token counts, logging and pipeline handshakes are left out. v14 does not say whether they belong to the fingerprint."
+ },
+ "pes": {
+  "PE_dense": {
+   "templates": [
+    {
+     "template": {
+      "communication_group": "cp",
+      "consumer_placement": [
+       [
+        "cp",
+        "Replicate"
+       ],
+       [
+        "dp_r",
+        "Shard(batch)"
+       ],
+       [
+        "dp_s",
+        "Shard(batch)"
+       ],
+       [
+        "tp",
+        "Shard(kv_head)"
+       ]
+      ],
+      "consumer_role": "Attention",
+      "producer_placement": [
+       [
+        "cp",
+        "Shard(seq)"
+       ],
+       [
+        "dp_r",
+        "Shard(batch)"
+       ],
+       [
+        "dp_s",
+        "Shard(batch)"
+       ],
+       [
+        "tp",
+        "Shard(kv_head)"
+       ]
+      ],
+      "producer_role": "Attention",
+      "tensor_signature": [
+       [
+        [
+         "batch",
+         "B"
+        ],
+        [
+         "head_dim",
+         "Dh"
+        ],
+        [
+         "kv_head",
+         "Hkv"
+        ],
+        [
+         "seq",
+         "S"
+        ]
+       ],
+       "f16",
+       "activation"
+      ],
+      "transition": "AllGather"
+     },
+     "proposed": "2*L",
+     "review": false,
+     "origins": [
+      {
+       "family": "dense_activation",
+       "index": 4,
+       "term": "2*L",
+       "provenance": [
+        "torchtitan/models/common/decoder_sharding.py reviewed ShardingConfig boundaries",
+        "torchtitan/models/llama3/sharding.py::set_llama3_sharding_config",
+        "preregistration §1.4 placement transitions"
+       ]
+      }
+     ]
+    },
+    {
+     "template": {
+      "communication_group": "cp",
+      "consumer_placement": [
+       [
+        "cp",
+        "Shard(seq)"
+       ],
+       [
+        "dp_r",
+        "Shard(batch)"
+       ],
+       [
+        "dp_s",
+        "Shard(batch)"
+       ],
+       [
+        "tp",
+        "Shard(kv_head)"
+       ]
+      ],
+      "consumer_role": "Attention",
+      "producer_placement": [
+       [
+        "cp",
+        "Partial(Sum)"
+       ],
+       [
+        "dp_r",
+        "Shard(batch)"
+       ],
+       [
+        "dp_s",
+        "Shard(batch)"
+       ],
+       [
+        "tp",
+        "Shard(kv_head)"
+       ]
+      ],
+      "producer_role": "Attention",
+      "tensor_signature": [
+       [
+        [
+         "batch",
+         "B"
+        ],
+        [
+         "head_dim",
+         "Dh"
+        ],
+        [
+         "kv_head",
+         "Hkv"
+        ],
+        [
+         "seq",
+         "S"
+        ]
+       ],
+       "f16",
+       "activation"
+      ],
+      "transition": "ReduceScatter"
+     },
+     "proposed": "2*L",
+     "review": false,
+     "origins": [
+      {
+       "family": "dense_activation",
+       "index": 5,
+       "term": "2*L",
+       "provenance": [
+        "torchtitan/models/common/decoder_sharding.py reviewed ShardingConfig boundaries",
+        "torchtitan/models/llama3/sharding.py::set_llama3_sharding_config",
+        "preregistration §1.4 placement transitions"
+       ]
+      }
+     ]
+    },
+    {
+     "template": {
+      "communication_group": "dp_r",
+      "consumer_placement": [
+       [
+        "cp",
+        "Shard(model)"
+       ],
+       [
+        "dp_r",
+        "Replicate"
+       ],
+       [
+        "dp_s",
+        "Shard(model)"
+       ],
+       [
+        "tp",
+        "Replicate"
+       ]
+      ],
+      "consumer_role": "OptimizerUpdate",
+      "producer_placement": [
+       [
+        "cp",
+        "Shard(model)"
+       ],
+       [
+        "dp_r",
+        "Partial(Sum)"
+       ],
+       [
+        "dp_s",
+        "Shard(model)"
+       ],
+       [
+        "tp",
+        "Replicate"
+       ]
+      ],
+      "producer_role": "Norm",
+      "tensor_signature": [
+       [
+        [
+         "model",
+         "D"
+        ]
+       ],
+       "f32",
+       "grad"
+      ],
+      "transition": "AllReduce"
+     },
+     "proposed": "2*L+1",
+     "review": true,
+     "origins": [
+      {
+       "family": "dense_framework",
+       "index": 5,
+       "term": "1",
+       "provenance": [
+        "torchtitan/models/llama3/__init__.py::_debugmodel",
+        "torchtitan/models/common/decoder_sharding.py",
+        "preregistration §1.3 and §1.6.4.A",
+        "torchtitan/distributed/fsdp.py::apply_fsdp_to_decoder",
+        "torchtitan/distributed/parallel_dims.py fsdp=dp_shard*cp",
+        "real CPU/Gloo HSDP mechanics trace"
+       ]
+      },
+      {
+       "family": "dense_framework",
+       "index": 11,
+       "term": "L",
+       "provenance": [
+        "torchtitan/models/llama3/__init__.py::_debugmodel",
+        "torchtitan/models/common/decoder_sharding.py",
+        "preregistration §1.3 and §1.6.4.A",
+        "torchtitan/distributed/fsdp.py::apply_fsdp_to_decoder",
+        "torchtitan/distributed/parallel_dims.py fsdp=dp_shard*cp",
+        "real CPU/Gloo HSDP mechanics trace"
+       ]
+      },
+      {
+       "family": "dense_framework",
+       "index": 14,
+       "term": "L",
+       "provenance": [
+        "torchtitan/models/llama3/__init__.py::_debugmodel",
+        "torchtitan/models/common/decoder_sharding.py",
+        "preregistration §1.3 and §1.6.4.A",
+        "torchtitan/distributed/fsdp.py::apply_fsdp_to_decoder",
+        "torchtitan/distributed/parallel_dims.py fsdp=dp_shard*cp",
+        "real CPU/Gloo HSDP mechanics trace"
+       ]
+      }
+     ]
+    },
+    {
+     "template": {
+      "communication_group": "dp_r",
+      "consumer_placement": [
+       [
+        "cp",
+        "Shard(output_feature)"
+       ],
+       [
+        "dp_r",
+        "Replicate"
+       ],
+       [
+        "dp_s",
+        "Shard(output_feature)"
+       ],
+       [
+        "tp",
+        "Shard(input_feature)"
+       ]
+      ],
+      "consumer_role": "OptimizerUpdate",
+      "producer_placement": [
+       [
+        "cp",
+        "Shard(output_feature)"
+       ],
+       [
+        "dp_r",
+        "Partial(Sum)"
+       ],
+       [
+        "dp_s",
+        "Shard(output_feature)"
+       ],
+       [
+        "tp",
+        "Shard(input_feature)"
+       ]
+      ],
+      "producer_role": "RowLinear",
+      "tensor_signature": [
+       [
+        [
+         "input_feature",
+         "D"
+        ],
+        [
+         "output_feature",
+         "D"
+        ]
+       ],
+       "f32",
+       "grad"
+      ],
+      "transition": "AllReduce"
+     },
+     "proposed": "L",
+     "review": false,
+     "origins": [
+      {
+       "family": "dense_framework",
+       "index": 20,
+       "term": "L",
+       "provenance": [
+        "torchtitan/models/llama3/__init__.py::_debugmodel",
+        "torchtitan/models/common/decoder_sharding.py",
+        "preregistration §1.3 and §1.6.4.A",
+        "torchtitan/distributed/fsdp.py::apply_fsdp_to_decoder",
+        "torchtitan/distributed/parallel_dims.py fsdp=dp_shard*cp",
+        "real CPU/Gloo HSDP mechanics trace"
+       ]
+      }
+     ]
+    },
+    {
+     "template": {
+      "communication_group": "dp_r",
+      "consumer_placement": [
+       [
+        "cp",
+        "Shard(output_feature)"
+       ],
+       [
+        "dp_r",
+        "Replicate"
+       ],
+       [
+        "dp_s",
+        "Shard(output_feature)"
+       ],
+       [
+        "tp",
+        "Shard(input_feature)"
+       ]
+      ],
+      "consumer_role": "OptimizerUpdate",
+      "producer_placement": [
+       [
+        "cp",
+        "Shard(output_feature)"
+       ],
+       [
+        "dp_r",
+        "Partial(Sum)"
+       ],
+       [
+        "dp_s",
+        "Shard(output_feature)"
+       ],
+       [
+        "tp",
+        "Shard(input_feature)"
+       ]
+      ],
+      "producer_role": "RowLinear",
+      "tensor_signature": [
+       [
+        [
+         "input_feature",
+         "F"
+        ],
+        [
+         "output_feature",
+         "D"
+        ]
+       ],
+       "f32",
+       "grad"
+      ],
+      "transition": "AllReduce"
+     },
+     "proposed": "L",
+     "review": false,
+     "origins": [
+      {
+       "family": "dense_framework",
+       "index": 26,
+       "term": "L",
+       "provenance": [
+        "torchtitan/models/llama3/__init__.py::_debugmodel",
+        "torchtitan/models/common/decoder_sharding.py",
+        "preregistration §1.3 and §1.6.4.A",
+        "torchtitan/distributed/fsdp.py::apply_fsdp_to_decoder",
+        "torchtitan/distributed/parallel_dims.py fsdp=dp_shard*cp",
+        "real CPU/Gloo HSDP mechanics trace"
+       ]
+      }
+     ]
+    },
+    {
+     "template": {
+      "communication_group": "dp_r",
+      "consumer_placement": [
+       [
+        "cp",
+        "Shard(output_feature)"
+       ],
+       [
+        "dp_r",
+        "Replicate"
+       ],
+       [
+        "dp_s",
+        "Shard(output_feature)"
+       ],
+       [
+        "tp",
+        "Shard(output_feature)"
+       ]
+      ],
+      "consumer_role": "OptimizerUpdate",
+      "producer_placement": [
+       [
+        "cp",
+        "Shard(output_feature)"
+       ],
+       [
+        "dp_r",
+        "Partial(Sum)"
+       ],
+       [
+        "dp_s",
+        "Shard(output_feature)"
+       ],
+       [
+        "tp",
+        "Shard(output_feature)"
+       ]
+      ],
+      "producer_role": "ColLinear",
+      "tensor_signature": [
+       [
+        [
+         "input_feature",
+         "D"
+        ],
+        [
+         "output_feature",
+         "(H+2*Hkv)*Dh"
+        ]
+       ],
+       "f32",
+       "grad"
+      ],
+      "transition": "AllReduce"
+     },
+     "proposed": "L",
+     "review": false,
+     "origins": [
+      {
+       "family": "dense_framework",
+       "index": 17,
+       "term": "L",
+       "provenance": [
+        "torchtitan/models/llama3/__init__.py::_debugmodel",
+        "torchtitan/models/common/decoder_sharding.py",
+        "preregistration §1.3 and §1.6.4.A",
+        "torchtitan/distributed/fsdp.py::apply_fsdp_to_decoder",
+        "torchtitan/distributed/parallel_dims.py fsdp=dp_shard*cp",
+        "real CPU/Gloo HSDP mechanics trace"
+       ]
+      }
+     ]
+    },
+    {
+     "template": {
+      "communication_group": "dp_r",
+      "consumer_placement": [
+       [
+        "cp",
+        "Shard(output_feature)"
+       ],
+       [
+        "dp_r",
+        "Replicate"
+       ],
+       [
+        "dp_s",
+        "Shard(output_feature)"
+       ],
+       [
+        "tp",
+        "Shard(output_feature)"
+       ]
+      ],
+      "consumer_role": "OptimizerUpdate",
+      "producer_placement": [
+       [
+        "cp",
+        "Shard(output_feature)"
+       ],
+       [
+        "dp_r",
+        "Partial(Sum)"
+       ],
+       [
+        "dp_s",
+        "Shard(output_feature)"
+       ],
+       [
+        "tp",
+        "Shard(output_feature)"
+       ]
+      ],
+      "producer_role": "ColLinear",
+      "tensor_signature": [
+       [
+        [
+         "input_feature",
+         "D"
+        ],
+        [
+         "output_feature",
+         "F"
+        ]
+       ],
+       "f32",
+       "grad"
+      ],
+      "transition": "AllReduce"
+     },
+     "proposed": "2*L",
+     "review": false,
+     "origins": [
+      {
+       "family": "dense_framework",
+       "index": 23,
+       "term": "2*L",
+       "provenance": [
+        "torchtitan/models/llama3/__init__.py::_debugmodel",
+        "torchtitan/models/common/decoder_sharding.py",
+        "preregistration §1.3 and §1.6.4.A",
+        "torchtitan/distributed/fsdp.py::apply_fsdp_to_decoder",
+        "torchtitan/distributed/parallel_dims.py fsdp=dp_shard*cp",
+        "real CPU/Gloo HSDP mechanics trace"
+       ]
+      }
+     ]
+    },
+    {
+     "template": {
+      "communication_group": "dp_r",
+      "consumer_placement": [
+       [
+        "cp",
+        "Shard(vocab)"
+       ],
+       [
+        "dp_r",
+        "Replicate"
+       ],
+       [
+        "dp_s",
+        "Shard(vocab)"
+       ],
+       [
+        "tp",
+        "Shard(vocab)"
+       ]
+      ],
+      "consumer_role": "OptimizerUpdate",
+      "producer_placement": [
+       [
+        "cp",
+        "Shard(vocab)"
+       ],
+       [
+        "dp_r",
+        "Partial(Sum)"
+       ],
+       [
+        "dp_s",
+        "Shard(vocab)"
+       ],
+       [
+        "tp",
+        "Shard(vocab)"
+       ]
+      ],
+      "producer_role": "Embedding",
+      "tensor_signature": [
+       [
+        [
+         "output_feature",
+         "D"
+        ],
+        [
+         "vocab",
+         "V"
+        ]
+       ],
+       "f32",
+       "grad"
+      ],
+      "transition": "AllReduce"
+     },
+     "proposed": "1",
+     "review": false,
+     "origins": [
+      {
+       "family": "dense_framework",
+       "index": 2,
+       "term": "1",
+       "provenance": [
+        "torchtitan/models/llama3/__init__.py::_debugmodel",
+        "torchtitan/models/common/decoder_sharding.py",
+        "preregistration §1.3 and §1.6.4.A",
+        "torchtitan/distributed/fsdp.py::apply_fsdp_to_decoder",
+        "torchtitan/distributed/parallel_dims.py fsdp=dp_shard*cp",
+        "real CPU/Gloo HSDP mechanics trace"
+       ]
+      }
+     ]
+    },
+    {
+     "template": {
+      "communication_group": "dp_r",
+      "consumer_placement": [
+       [
+        "cp",
+        "Shard(vocab)"
+       ],
+       [
+        "dp_r",
+        "Replicate"
+       ],
+       [
+        "dp_s",
+        "Shard(vocab)"
+       ],
+       [
+        "tp",
+        "Shard(vocab)"
+       ]
+      ],
+      "consumer_role": "OptimizerUpdate",
+      "producer_placement": [
+       [
+        "cp",
+        "Shard(vocab)"
+       ],
+       [
+        "dp_r",
+        "Partial(Sum)"
+       ],
+       [
+        "dp_s",
+        "Shard(vocab)"
+       ],
+       [
+        "tp",
+        "Shard(vocab)"
+       ]
+      ],
+      "producer_role": "LMHead",
+      "tensor_signature": [
+       [
+        [
+         "input_feature",
+         "D"
+        ],
+        [
+         "vocab",
+         "V"
+        ]
+       ],
+       "f32",
+       "grad"
+      ],
+      "transition": "AllReduce"
+     },
+     "proposed": "1",
+     "review": false,
+     "origins": [
+      {
+       "family": "dense_framework",
+       "index": 8,
+       "term": "1",
+       "provenance": [
+        "torchtitan/models/llama3/__init__.py::_debugmodel",
+        "torchtitan/models/common/decoder_sharding.py",
+        "preregistration §1.3 and §1.6.4.A",
+        "torchtitan/distributed/fsdp.py::apply_fsdp_to_decoder",
+        "torchtitan/distributed/parallel_dims.py fsdp=dp_shard*cp",
+        "real CPU/Gloo HSDP mechanics trace"
+       ]
+      }
+     ]
+    },
+    {
+     "template": {
+      "communication_group": "pp",
+      "consumer_placement": [
+       [
+        "cp",
+        "Shard(seq)"
+       ],
+       [
+        "dp_r",
+        "Shard(batch)"
+       ],
+       [
+        "dp_s",
+        "Shard(batch)"
+       ],
+       [
+        "tp",
+        "Shard(seq)"
+       ]
+      ],
+      "consumer_role": "Norm",
+      "producer_placement": [
+       [
+        "cp",
+        "Shard(seq)"
+       ],
+       [
+        "dp_r",
+        "Shard(batch)"
+       ],
+       [
+        "dp_s",
+        "Shard(batch)"
+       ],
+       [
+        "tp",
+        "Shard(seq)"
+       ]
+      ],
+      "producer_role": "Opaque",
+      "tensor_signature": [
+       [
+        [
+         "batch",
+         "B"
+        ],
+        [
+         "model",
+         "D"
+        ],
+        [
+         "seq",
+         "S"
+        ]
+       ],
+       "f16",
+       "activation"
+      ],
+      "transition": "SendRecv"
+     },
+     "proposed": "P-1",
+     "review": false,
+     "origins": [
+      {
+       "family": "pipeline",
+       "index": 0,
+       "term": "P-1",
+       "provenance": [
+        "candidate manifest module_fqns_per_model_part",
+        "torchtitan/distributed/pipeline_parallel.py virtual stages",
+        "transformer block residual add is non-transparent Opaque producer",
+        "preregistration §1.4 SendRecv and §1.8 Q2"
+       ]
+      }
+     ]
+    },
+    {
+     "template": {
+      "producer_role": "Norm",
+      "producer_placement": [
+       [
+        "cp",
+        "Shard(seq)"
+       ],
+       [
+        "dp_r",
+        "Shard(batch)"
+       ],
+       [
+        "dp_s",
+        "Shard(batch)"
+       ],
+       [
+        "tp",
+        "Shard(seq)"
+       ]
+      ],
+      "transition": "SendRecv",
+      "consumer_placement": [
+       [
+        "cp",
+        "Shard(seq)"
+       ],
+       [
+        "dp_r",
+        "Shard(batch)"
+       ],
+       [
+        "dp_s",
+        "Shard(batch)"
+       ],
+       [
+        "tp",
+        "Shard(seq)"
+       ]
+      ],
+      "consumer_role": "Opaque",
+      "tensor_signature": [
+       [
+        [
+         "batch",
+         "B"
+        ],
+        [
+         "model",
+         "D"
+        ],
+        [
+         "seq",
+         "S"
+        ]
+       ],
+       "f16",
+       "activation"
+      ],
+      "communication_group": "pp"
+     },
+     "proposed": "P-1",
+     "review": true,
+     "origins": [
+      {
+       "family": "backward_and_loss",
+       "term": "P-1",
+       "provenance": [
+        "Cotangent of an activation (§1.6.6)"
+       ]
+      }
+     ]
+    },
+    {
+     "template": {
+      "communication_group": "product(dp_s,cp)",
+      "consumer_placement": [
+       [
+        "cp",
+        "Replicate"
+       ],
+       [
+        "dp_r",
+        "Replicate"
+       ],
+       [
+        "dp_s",
+        "Replicate"
+       ],
+       [
+        "tp",
+        "Replicate"
+       ]
+      ],
+      "consumer_role": "Norm",
+      "producer_placement": [
+       [
+        "cp",
+        "Shard(model)"
+       ],
+       [
+        "dp_r",
+        "Replicate"
+       ],
+       [
+        "dp_s",
+        "Shard(model)"
+       ],
+       [
+        "tp",
+        "Replicate"
+       ]
+      ],
+      "producer_role": "OptimizerUpdate",
+      "tensor_signature": [
+       [
+        [
+         "model",
+         "D"
+        ]
+       ],
+       "f16",
+       "param"
+      ],
+      "transition": "AllGather"
+     },
+     "proposed": "2*L+1",
+     "review": true,
+     "origins": [
+      {
+       "family": "dense_framework",
+       "index": 3,
+       "term": "1",
+       "provenance": [
+        "torchtitan/models/llama3/__init__.py::_debugmodel",
+        "torchtitan/models/common/decoder_sharding.py",
+        "preregistration §1.3 and §1.6.4.A",
+        "torchtitan/distributed/fsdp.py::apply_fsdp_to_decoder",
+        "torchtitan/distributed/parallel_dims.py fsdp=dp_shard*cp",
+        "real CPU/Gloo HSDP mechanics trace"
+       ]
+      },
+      {
+       "family": "dense_framework",
+       "index": 9,
+       "term": "L",
+       "provenance": [
+        "torchtitan/models/llama3/__init__.py::_debugmodel",
+        "torchtitan/models/common/decoder_sharding.py",
+        "preregistration §1.3 and §1.6.4.A",
+        "torchtitan/distributed/fsdp.py::apply_fsdp_to_decoder",
+        "torchtitan/distributed/parallel_dims.py fsdp=dp_shard*cp",
+        "real CPU/Gloo HSDP mechanics trace"
+       ]
+      },
+      {
+       "family": "dense_framework",
+       "index": 12,
+       "term": "L",
+       "provenance": [
+        "torchtitan/models/llama3/__init__.py::_debugmodel",
+        "torchtitan/models/common/decoder_sharding.py",
+        "preregistration §1.3 and §1.6.4.A",
+        "torchtitan/distributed/fsdp.py::apply_fsdp_to_decoder",
+        "torchtitan/distributed/parallel_dims.py fsdp=dp_shard*cp",
+        "real CPU/Gloo HSDP mechanics trace"
+       ]
+      }
+     ]
+    },
+    {
+     "template": {
+      "communication_group": "product(dp_s,cp)",
+      "consumer_placement": [
+       [
+        "cp",
+        "Replicate"
+       ],
+       [
+        "dp_r",
+        "Replicate"
+       ],
+       [
+        "dp_s",
+        "Replicate"
+       ],
+       [
+        "tp",
+        "Shard(input_feature)"
+       ]
+      ],
+      "consumer_role": "RowLinear",
+      "producer_placement": [
+       [
+        "cp",
+        "Shard(output_feature)"
+       ],
+       [
+        "dp_r",
+        "Replicate"
+       ],
+       [
+        "dp_s",
+        "Shard(output_feature)"
+       ],
+       [
+        "tp",
+        "Shard(input_feature)"
+       ]
+      ],
+      "producer_role": "OptimizerUpdate",
+      "tensor_signature": [
+       [
+        [
+         "input_feature",
+         "D"
+        ],
+        [
+         "output_feature",
+         "D"
+        ]
+       ],
+       "f16",
+       "param"
+      ],
+      "transition": "AllGather"
+     },
+     "proposed": "L",
+     "review": false,
+     "origins": [
+      {
+       "family": "dense_framework",
+       "index": 18,
+       "term": "L",
+       "provenance": [
+        "torchtitan/models/llama3/__init__.py::_debugmodel",
+        "torchtitan/models/common/decoder_sharding.py",
+        "preregistration §1.3 and §1.6.4.A",
+        "torchtitan/distributed/fsdp.py::apply_fsdp_to_decoder",
+        "torchtitan/distributed/parallel_dims.py fsdp=dp_shard*cp",
+        "real CPU/Gloo HSDP mechanics trace"
+       ]
+      }
+     ]
+    },
+    {
+     "template": {
+      "communication_group": "product(dp_s,cp)",
+      "consumer_placement": [
+       [
+        "cp",
+        "Replicate"
+       ],
+       [
+        "dp_r",
+        "Replicate"
+       ],
+       [
+        "dp_s",
+        "Replicate"
+       ],
+       [
+        "tp",
+        "Shard(input_feature)"
+       ]
+      ],
+      "consumer_role": "RowLinear",
+      "producer_placement": [
+       [
+        "cp",
+        "Shard(output_feature)"
+       ],
+       [
+        "dp_r",
+        "Replicate"
+       ],
+       [
+        "dp_s",
+        "Shard(output_feature)"
+       ],
+       [
+        "tp",
+        "Shard(input_feature)"
+       ]
+      ],
+      "producer_role": "OptimizerUpdate",
+      "tensor_signature": [
+       [
+        [
+         "input_feature",
+         "F"
+        ],
+        [
+         "output_feature",
+         "D"
+        ]
+       ],
+       "f16",
+       "param"
+      ],
+      "transition": "AllGather"
+     },
+     "proposed": "L",
+     "review": false,
+     "origins": [
+      {
+       "family": "dense_framework",
+       "index": 24,
+       "term": "L",
+       "provenance": [
+        "torchtitan/models/llama3/__init__.py::_debugmodel",
+        "torchtitan/models/common/decoder_sharding.py",
+        "preregistration §1.3 and §1.6.4.A",
+        "torchtitan/distributed/fsdp.py::apply_fsdp_to_decoder",
+        "torchtitan/distributed/parallel_dims.py fsdp=dp_shard*cp",
+        "real CPU/Gloo HSDP mechanics trace"
+       ]
+      }
+     ]
+    },
+    {
+     "template": {
+      "communication_group": "product(dp_s,cp)",
+      "consumer_placement": [
+       [
+        "cp",
+        "Replicate"
+       ],
+       [
+        "dp_r",
+        "Replicate"
+       ],
+       [
+        "dp_s",
+        "Replicate"
+       ],
+       [
+        "tp",
+        "Shard(output_feature)"
+       ]
+      ],
+      "consumer_role": "ColLinear",
+      "producer_placement": [
+       [
+        "cp",
+        "Shard(output_feature)"
+       ],
+       [
+        "dp_r",
+        "Replicate"
+       ],
+       [
+        "dp_s",
+        "Shard(output_feature)"
+       ],
+       [
+        "tp",
+        "Shard(output_feature)"
+       ]
+      ],
+      "producer_role": "OptimizerUpdate",
+      "tensor_signature": [
+       [
+        [
+         "input_feature",
+         "D"
+        ],
+        [
+         "output_feature",
+         "(H+2*Hkv)*Dh"
+        ]
+       ],
+       "f16",
+       "param"
+      ],
+      "transition": "AllGather"
+     },
+     "proposed": "L",
+     "review": false,
+     "origins": [
+      {
+       "family": "dense_framework",
+       "index": 15,
+       "term": "L",
+       "provenance": [
+        "torchtitan/models/llama3/__init__.py::_debugmodel",
+        "torchtitan/models/common/decoder_sharding.py",
+        "preregistration §1.3 and §1.6.4.A",
+        "torchtitan/distributed/fsdp.py::apply_fsdp_to_decoder",
+        "torchtitan/distributed/parallel_dims.py fsdp=dp_shard*cp",
+        "real CPU/Gloo HSDP mechanics trace"
+       ]
+      }
+     ]
+    },
+    {
+     "template": {
+      "communication_group": "product(dp_s,cp)",
+      "consumer_placement": [
+       [
+        "cp",
+        "Replicate"
+       ],
+       [
+        "dp_r",
+        "Replicate"
+       ],
+       [
+        "dp_s",
+        "Replicate"
+       ],
+       [
+        "tp",
+        "Shard(output_feature)"
+       ]
+      ],
+      "consumer_role": "ColLinear",
+      "producer_placement": [
+       [
+        "cp",
+        "Shard(output_feature)"
+       ],
+       [
+        "dp_r",
+        "Replicate"
+       ],
+       [
+        "dp_s",
+        "Shard(output_feature)"
+       ],
+       [
+        "tp",
+        "Shard(output_feature)"
+       ]
+      ],
+      "producer_role": "OptimizerUpdate",
+      "tensor_signature": [
+       [
+        [
+         "input_feature",
+         "D"
+        ],
+        [
+         "output_feature",
+         "F"
+        ]
+       ],
+       "f16",
+       "param"
+      ],
+      "transition": "AllGather"
+     },
+     "proposed": "2*L",
+     "review": false,
+     "origins": [
+      {
+       "family": "dense_framework",
+       "index": 21,
+       "term": "2*L",
+       "provenance": [
+        "torchtitan/models/llama3/__init__.py::_debugmodel",
+        "torchtitan/models/common/decoder_sharding.py",
+        "preregistration §1.3 and §1.6.4.A",
+        "torchtitan/distributed/fsdp.py::apply_fsdp_to_decoder",
+        "torchtitan/distributed/parallel_dims.py fsdp=dp_shard*cp",
+        "real CPU/Gloo HSDP mechanics trace"
+       ]
+      }
+     ]
+    },
+    {
+     "template": {
+      "communication_group": "product(dp_s,cp)",
+      "consumer_placement": [
+       [
+        "cp",
+        "Replicate"
+       ],
+       [
+        "dp_r",
+        "Replicate"
+       ],
+       [
+        "dp_s",
+        "Replicate"
+       ],
+       [
+        "tp",
+        "Shard(vocab)"
+       ]
+      ],
+      "consumer_role": "Embedding",
+      "producer_placement": [
+       [
+        "cp",
+        "Shard(vocab)"
+       ],
+       [
+        "dp_r",
+        "Replicate"
+       ],
+       [
+        "dp_s",
+        "Shard(vocab)"
+       ],
+       [
+        "tp",
+        "Shard(vocab)"
+       ]
+      ],
+      "producer_role": "OptimizerUpdate",
+      "tensor_signature": [
+       [
+        [
+         "output_feature",
+         "D"
+        ],
+        [
+         "vocab",
+         "V"
+        ]
+       ],
+       "f16",
+       "param"
+      ],
+      "transition": "AllGather"
+     },
+     "proposed": "1",
+     "review": false,
+     "origins": [
+      {
+       "family": "dense_framework",
+       "index": 0,
+       "term": "1",
+       "provenance": [
+        "torchtitan/models/llama3/__init__.py::_debugmodel",
+        "torchtitan/models/common/decoder_sharding.py",
+        "preregistration §1.3 and §1.6.4.A",
+        "torchtitan/distributed/fsdp.py::apply_fsdp_to_decoder",
+        "torchtitan/distributed/parallel_dims.py fsdp=dp_shard*cp",
+        "real CPU/Gloo HSDP mechanics trace"
+       ]
+      }
+     ]
+    },
+    {
+     "template": {
+      "communication_group": "product(dp_s,cp)",
+      "consumer_placement": [
+       [
+        "cp",
+        "Replicate"
+       ],
+       [
+        "dp_r",
+        "Replicate"
+       ],
+       [
+        "dp_s",
+        "Replicate"
+       ],
+       [
+        "tp",
+        "Shard(vocab)"
+       ]
+      ],
+      "consumer_role": "LMHead",
+      "producer_placement": [
+       [
+        "cp",
+        "Shard(vocab)"
+       ],
+       [
+        "dp_r",
+        "Replicate"
+       ],
+       [
+        "dp_s",
+        "Shard(vocab)"
+       ],
+       [
+        "tp",
+        "Shard(vocab)"
+       ]
+      ],
+      "producer_role": "OptimizerUpdate",
+      "tensor_signature": [
+       [
+        [
+         "input_feature",
+         "D"
+        ],
+        [
+         "vocab",
+         "V"
+        ]
+       ],
+       "f16",
+       "param"
+      ],
+      "transition": "AllGather"
+     },
+     "proposed": "1",
+     "review": false,
+     "origins": [
+      {
+       "family": "dense_framework",
+       "index": 6,
+       "term": "1",
+       "provenance": [
+        "torchtitan/models/llama3/__init__.py::_debugmodel",
+        "torchtitan/models/common/decoder_sharding.py",
+        "preregistration §1.3 and §1.6.4.A",
+        "torchtitan/distributed/fsdp.py::apply_fsdp_to_decoder",
+        "torchtitan/distributed/parallel_dims.py fsdp=dp_shard*cp",
+        "real CPU/Gloo HSDP mechanics trace"
+       ]
+      }
+     ]
+    },
+    {
+     "template": {
+      "communication_group": "product(dp_s,cp)",
+      "consumer_placement": [
+       [
+        "cp",
+        "Shard(model)"
+       ],
+       [
+        "dp_r",
+        "Partial(Sum)"
+       ],
+       [
+        "dp_s",
+        "Shard(model)"
+       ],
+       [
+        "tp",
+        "Replicate"
+       ]
+      ],
+      "consumer_role": "OptimizerUpdate",
+      "producer_placement": [
+       [
+        "cp",
+        "Partial(Sum)"
+       ],
+       [
+        "dp_r",
+        "Partial(Sum)"
+       ],
+       [
+        "dp_s",
+        "Partial(Sum)"
+       ],
+       [
+        "tp",
+        "Replicate"
+       ]
+      ],
+      "producer_role": "Norm",
+      "tensor_signature": [
+       [
+        [
+         "model",
+         "D"
+        ]
+       ],
+       "f32",
+       "grad"
+      ],
+      "transition": "ReduceScatter"
+     },
+     "proposed": "2*L+1",
+     "review": true,
+     "origins": [
+      {
+       "family": "dense_framework",
+       "index": 4,
+       "term": "1",
+       "provenance": [
+        "torchtitan/models/llama3/__init__.py::_debugmodel",
+        "torchtitan/models/common/decoder_sharding.py",
+        "preregistration §1.3 and §1.6.4.A",
+        "torchtitan/distributed/fsdp.py::apply_fsdp_to_decoder",
+        "torchtitan/distributed/parallel_dims.py fsdp=dp_shard*cp",
+        "real CPU/Gloo HSDP mechanics trace"
+       ]
+      },
+      {
+       "family": "dense_framework",
+       "index": 10,
+       "term": "L",
+       "provenance": [
+        "torchtitan/models/llama3/__init__.py::_debugmodel",
+        "torchtitan/models/common/decoder_sharding.py",
+        "preregistration §1.3 and §1.6.4.A",
+        "torchtitan/distributed/fsdp.py::apply_fsdp_to_decoder",
+        "torchtitan/distributed/parallel_dims.py fsdp=dp_shard*cp",
+        "real CPU/Gloo HSDP mechanics trace"
+       ]
+      },
+      {
+       "family": "dense_framework",
+       "index": 13,
+       "term": "L",
+       "provenance": [
+        "torchtitan/models/llama3/__init__.py::_debugmodel",
+        "torchtitan/models/common/decoder_sharding.py",
+        "preregistration §1.3 and §1.6.4.A",
+        "torchtitan/distributed/fsdp.py::apply_fsdp_to_decoder",
+        "torchtitan/distributed/parallel_dims.py fsdp=dp_shard*cp",
+        "real CPU/Gloo HSDP mechanics trace"
+       ]
+      }
+     ]
+    },
+    {
+     "template": {
+      "communication_group": "product(dp_s,cp)",
+      "consumer_placement": [
+       [
+        "cp",
+        "Shard(output_feature)"
+       ],
+       [
+        "dp_r",
+        "Partial(Sum)"
+       ],
+       [
+        "dp_s",
+        "Shard(output_feature)"
+       ],
+       [
+        "tp",
+        "Shard(input_feature)"
+       ]
+      ],
+      "consumer_role": "OptimizerUpdate",
+      "producer_placement": [
+       [
+        "cp",
+        "Partial(Sum)"
+       ],
+       [
+        "dp_r",
+        "Partial(Sum)"
+       ],
+       [
+        "dp_s",
+        "Partial(Sum)"
+       ],
+       [
+        "tp",
+        "Shard(input_feature)"
+       ]
+      ],
+      "producer_role": "RowLinear",
+      "tensor_signature": [
+       [
+        [
+         "input_feature",
+         "D"
+        ],
+        [
+         "output_feature",
+         "D"
+        ]
+       ],
+       "f32",
+       "grad"
+      ],
+      "transition": "ReduceScatter"
+     },
+     "proposed": "L",
+     "review": false,
+     "origins": [
+      {
+       "family": "dense_framework",
+       "index": 19,
+       "term": "L",
+       "provenance": [
+        "torchtitan/models/llama3/__init__.py::_debugmodel",
+        "torchtitan/models/common/decoder_sharding.py",
+        "preregistration §1.3 and §1.6.4.A",
+        "torchtitan/distributed/fsdp.py::apply_fsdp_to_decoder",
+        "torchtitan/distributed/parallel_dims.py fsdp=dp_shard*cp",
+        "real CPU/Gloo HSDP mechanics trace"
+       ]
+      }
+     ]
+    },
+    {
+     "template": {
+      "communication_group": "product(dp_s,cp)",
+      "consumer_placement": [
+       [
+        "cp",
+        "Shard(output_feature)"
+       ],
+       [
+        "dp_r",
+        "Partial(Sum)"
+       ],
+       [
+        "dp_s",
+        "Shard(output_feature)"
+       ],
+       [
+        "tp",
+        "Shard(input_feature)"
+       ]
+      ],
+      "consumer_role": "OptimizerUpdate",
+      "producer_placement": [
+       [
+        "cp",
+        "Partial(Sum)"
+       ],
+       [
+        "dp_r",
+        "Partial(Sum)"
+       ],
+       [
+        "dp_s",
+        "Partial(Sum)"
+       ],
+       [
+        "tp",
+        "Shard(input_feature)"
+       ]
+      ],
+      "producer_role": "RowLinear",
+      "tensor_signature": [
+       [
+        [
+         "input_feature",
+         "F"
+        ],
+        [
+         "output_feature",
+         "D"
+        ]
+       ],
+       "f32",
+       "grad"
+      ],
+      "transition": "ReduceScatter"
+     },
+     "proposed": "L",
+     "review": false,
+     "origins": [
+      {
+       "family": "dense_framework",
+       "index": 25,
+       "term": "L",
+       "provenance": [
+        "torchtitan/models/llama3/__init__.py::_debugmodel",
+        "torchtitan/models/common/decoder_sharding.py",
+        "preregistration §1.3 and §1.6.4.A",
+        "torchtitan/distributed/fsdp.py::apply_fsdp_to_decoder",
+        "torchtitan/distributed/parallel_dims.py fsdp=dp_shard*cp",
+        "real CPU/Gloo HSDP mechanics trace"
+       ]
+      }
+     ]
+    },
+    {
+     "template": {
+      "communication_group": "product(dp_s,cp)",
+      "consumer_placement": [
+       [
+        "cp",
+        "Shard(output_feature)"
+       ],
+       [
+        "dp_r",
+        "Partial(Sum)"
+       ],
+       [
+        "dp_s",
+        "Shard(output_feature)"
+       ],
+       [
+        "tp",
+        "Shard(output_feature)"
+       ]
+      ],
+      "consumer_role": "OptimizerUpdate",
+      "producer_placement": [
+       [
+        "cp",
+        "Partial(Sum)"
+       ],
+       [
+        "dp_r",
+        "Partial(Sum)"
+       ],
+       [
+        "dp_s",
+        "Partial(Sum)"
+       ],
+       [
+        "tp",
+        "Shard(output_feature)"
+       ]
+      ],
+      "producer_role": "ColLinear",
+      "tensor_signature": [
+       [
+        [
+         "input_feature",
+         "D"
+        ],
+        [
+         "output_feature",
+         "(H+2*Hkv)*Dh"
+        ]
+       ],
+       "f32",
+       "grad"
+      ],
+      "transition": "ReduceScatter"
+     },
+     "proposed": "L",
+     "review": false,
+     "origins": [
+      {
+       "family": "dense_framework",
+       "index": 16,
+       "term": "L",
+       "provenance": [
+        "torchtitan/models/llama3/__init__.py::_debugmodel",
+        "torchtitan/models/common/decoder_sharding.py",
+        "preregistration §1.3 and §1.6.4.A",
+        "torchtitan/distributed/fsdp.py::apply_fsdp_to_decoder",
+        "torchtitan/distributed/parallel_dims.py fsdp=dp_shard*cp",
+        "real CPU/Gloo HSDP mechanics trace"
+       ]
+      }
+     ]
+    },
+    {
+     "template": {
+      "communication_group": "product(dp_s,cp)",
+      "consumer_placement": [
+       [
+        "cp",
+        "Shard(output_feature)"
+       ],
+       [
+        "dp_r",
+        "Partial(Sum)"
+       ],
+       [
+        "dp_s",
+        "Shard(output_feature)"
+       ],
+       [
+        "tp",
+        "Shard(output_feature)"
+       ]
+      ],
+      "consumer_role": "OptimizerUpdate",
+      "producer_placement": [
+       [
+        "cp",
+        "Partial(Sum)"
+       ],
+       [
+        "dp_r",
+        "Partial(Sum)"
+       ],
+       [
+        "dp_s",
+        "Partial(Sum)"
+       ],
+       [
+        "tp",
+        "Shard(output_feature)"
+       ]
+      ],
+      "producer_role": "ColLinear",
+      "tensor_signature": [
+       [
+        [
+         "input_feature",
+         "D"
+        ],
+        [
+         "output_feature",
+         "F"
+        ]
+       ],
+       "f32",
+       "grad"
+      ],
+      "transition": "ReduceScatter"
+     },
+     "proposed": "2*L",
+     "review": false,
+     "origins": [
+      {
+       "family": "dense_framework",
+       "index": 22,
+       "term": "2*L",
+       "provenance": [
+        "torchtitan/models/llama3/__init__.py::_debugmodel",
+        "torchtitan/models/common/decoder_sharding.py",
+        "preregistration §1.3 and §1.6.4.A",
+        "torchtitan/distributed/fsdp.py::apply_fsdp_to_decoder",
+        "torchtitan/distributed/parallel_dims.py fsdp=dp_shard*cp",
+        "real CPU/Gloo HSDP mechanics trace"
+       ]
+      }
+     ]
+    },
+    {
+     "template": {
+      "communication_group": "product(dp_s,cp)",
+      "consumer_placement": [
+       [
+        "cp",
+        "Shard(vocab)"
+       ],
+       [
+        "dp_r",
+        "Partial(Sum)"
+       ],
+       [
+        "dp_s",
+        "Shard(vocab)"
+       ],
+       [
+        "tp",
+        "Shard(vocab)"
+       ]
+      ],
+      "consumer_role": "OptimizerUpdate",
+      "producer_placement": [
+       [
+        "cp",
+        "Partial(Sum)"
+       ],
+       [
+        "dp_r",
+        "Partial(Sum)"
+       ],
+       [
+        "dp_s",
+        "Partial(Sum)"
+       ],
+       [
+        "tp",
+        "Shard(vocab)"
+       ]
+      ],
+      "producer_role": "Embedding",
+      "tensor_signature": [
+       [
+        [
+         "output_feature",
+         "D"
+        ],
+        [
+         "vocab",
+         "V"
+        ]
+       ],
+       "f32",
+       "grad"
+      ],
+      "transition": "ReduceScatter"
+     },
+     "proposed": "1",
+     "review": false,
+     "origins": [
+      {
+       "family": "dense_framework",
+       "index": 1,
+       "term": "1",
+       "provenance": [
+        "torchtitan/models/llama3/__init__.py::_debugmodel",
+        "torchtitan/models/common/decoder_sharding.py",
+        "preregistration §1.3 and §1.6.4.A",
+        "torchtitan/distributed/fsdp.py::apply_fsdp_to_decoder",
+        "torchtitan/distributed/parallel_dims.py fsdp=dp_shard*cp",
+        "real CPU/Gloo HSDP mechanics trace"
+       ]
+      }
+     ]
+    },
+    {
+     "template": {
+      "communication_group": "product(dp_s,cp)",
+      "consumer_placement": [
+       [
+        "cp",
+        "Shard(vocab)"
+       ],
+       [
+        "dp_r",
+        "Partial(Sum)"
+       ],
+       [
+        "dp_s",
+        "Shard(vocab)"
+       ],
+       [
+        "tp",
+        "Shard(vocab)"
+       ]
+      ],
+      "consumer_role": "OptimizerUpdate",
+      "producer_placement": [
+       [
+        "cp",
+        "Partial(Sum)"
+       ],
+       [
+        "dp_r",
+        "Partial(Sum)"
+       ],
+       [
+        "dp_s",
+        "Partial(Sum)"
+       ],
+       [
+        "tp",
+        "Shard(vocab)"
+       ]
+      ],
+      "producer_role": "LMHead",
+      "tensor_signature": [
+       [
+        [
+         "input_feature",
+         "D"
+        ],
+        [
+         "vocab",
+         "V"
+        ]
+       ],
+       "f32",
+       "grad"
+      ],
+      "transition": "ReduceScatter"
+     },
+     "proposed": "1",
+     "review": false,
+     "origins": [
+      {
+       "family": "dense_framework",
+       "index": 7,
+       "term": "1",
+       "provenance": [
+        "torchtitan/models/llama3/__init__.py::_debugmodel",
+        "torchtitan/models/common/decoder_sharding.py",
+        "preregistration §1.3 and §1.6.4.A",
+        "torchtitan/distributed/fsdp.py::apply_fsdp_to_decoder",
+        "torchtitan/distributed/parallel_dims.py fsdp=dp_shard*cp",
+        "real CPU/Gloo HSDP mechanics trace"
+       ]
+      }
+     ]
+    },
+    {
+     "template": {
+      "communication_group": "tp",
+      "consumer_placement": [
+       [
+        "cp",
+        "Partial(Sum)"
+       ],
+       [
+        "dp_r",
+        "Partial(Sum)"
+       ],
+       [
+        "dp_s",
+        "Partial(Sum)"
+       ],
+       [
+        "tp",
+        "Replicate"
+       ]
+      ],
+      "consumer_role": "OptimizerUpdate",
+      "producer_placement": [
+       [
+        "cp",
+        "Partial(Sum)"
+       ],
+       [
+        "dp_r",
+        "Partial(Sum)"
+       ],
+       [
+        "dp_s",
+        "Partial(Sum)"
+       ],
+       [
+        "tp",
+        "Partial(Sum)"
+       ]
+      ],
+      "producer_role": "Norm",
+      "tensor_signature": [
+       [
+        [
+         "model",
+         "D"
+        ]
+       ],
+       "f32",
+       "grad"
+      ],
+      "transition": "AllReduce"
+     },
+     "proposed": "2*L+1",
+     "review": true,
+     "origins": [
+      {
+       "family": "backward_and_loss",
+       "term": "2*L+1",
+       "provenance": [
+        "TP reduction in FSDPParam._get_grad_inner_tensor, before FSDP packs the gradient"
+       ]
+      }
+     ]
+    },
+    {
+     "template": {
+      "communication_group": "tp",
+      "consumer_placement": [
+       [
+        "cp",
+        "Shard(seq)"
+       ],
+       [
+        "dp_r",
+        "Shard(batch)"
+       ],
+       [
+        "dp_s",
+        "Shard(batch)"
+       ],
+       [
+        "tp",
+        "Replicate"
+       ]
+      ],
+      "consumer_role": "ColLinear",
+      "producer_placement": [
+       [
+        "cp",
+        "Shard(seq)"
+       ],
+       [
+        "dp_r",
+        "Shard(batch)"
+       ],
+       [
+        "dp_s",
+        "Shard(batch)"
+       ],
+       [
+        "tp",
+        "Shard(seq)"
+       ]
+      ],
+      "producer_role": "Norm",
+      "tensor_signature": [
+       [
+        [
+         "batch",
+         "B"
+        ],
+        [
+         "model",
+         "D"
+        ],
+        [
+         "seq",
+         "S"
+        ]
+       ],
+       "f16",
+       "activation"
+      ],
+      "transition": "AllGather"
+     },
+     "proposed": "2*L",
+     "review": false,
+     "origins": [
+      {
+       "family": "dense_activation",
+       "index": 1,
+       "term": "2*L",
+       "provenance": [
+        "torchtitan/models/common/decoder_sharding.py reviewed ShardingConfig boundaries",
+        "torchtitan/models/llama3/sharding.py::set_llama3_sharding_config",
+        "preregistration §1.4 placement transitions"
+       ]
+      }
+     ]
+    },
+    {
+     "template": {
+      "producer_role": "Norm",
+      "producer_placement": [
+       [
+        "cp",
+        "Shard(seq)"
+       ],
+       [
+        "dp_r",
+        "Shard(batch)"
+       ],
+       [
+        "dp_s",
+        "Shard(batch)"
+       ],
+       [
+        "tp",
+        "Shard(seq)"
+       ]
+      ],
+      "transition": "AllGather",
+      "consumer_placement": [
+       [
+        "cp",
+        "Shard(seq)"
+       ],
+       [
+        "dp_r",
+        "Shard(batch)"
+       ],
+       [
+        "dp_s",
+        "Shard(batch)"
+       ],
+       [
+        "tp",
+        "Replicate"
+       ]
+      ],
+      "consumer_role": "Embedding",
+      "tensor_signature": [
+       [
+        [
+         "batch",
+         "B"
+        ],
+        [
+         "model",
+         "D"
+        ],
+        [
+         "seq",
+         "S"
+        ]
+       ],
+       "f16",
+       "activation"
+      ],
+      "communication_group": "tp"
+     },
+     "proposed": "1",
+     "review": true,
+     "origins": [
+      {
+       "family": "backward_and_loss",
+       "term": "1",
+       "provenance": [
+        "Cotangent of an activation (§1.6.6)"
+       ]
+      }
+     ]
+    },
+    {
+     "template": {
+      "communication_group": "tp",
+      "consumer_placement": [
+       [
+        "cp",
+        "Shard(seq)"
+       ],
+       [
+        "dp_r",
+        "Shard(batch)"
+       ],
+       [
+        "dp_s",
+        "Shard(batch)"
+       ],
+       [
+        "tp",
+        "Replicate"
+       ]
+      ],
+      "consumer_role": "LMHead",
+      "producer_placement": [
+       [
+        "cp",
+        "Shard(seq)"
+       ],
+       [
+        "dp_r",
+        "Shard(batch)"
+       ],
+       [
+        "dp_s",
+        "Shard(batch)"
+       ],
+       [
+        "tp",
+        "Shard(seq)"
+       ]
+      ],
+      "producer_role": "Norm",
+      "tensor_signature": [
+       [
+        [
+         "batch",
+         "B"
+        ],
+        [
+         "model",
+         "D"
+        ],
+        [
+         "seq",
+         "S"
+        ]
+       ],
+       "f16",
+       "activation"
+      ],
+      "transition": "AllGather"
+     },
+     "proposed": "1",
+     "review": false,
+     "origins": [
+      {
+       "family": "dense_activation",
+       "index": 3,
+       "term": "1",
+       "provenance": [
+        "torchtitan/models/common/decoder_sharding.py reviewed ShardingConfig boundaries",
+        "torchtitan/models/llama3/sharding.py::set_llama3_sharding_config",
+        "preregistration §1.4 placement transitions"
+       ]
+      }
+     ]
+    },
+    {
+     "template": {
+      "producer_role": "Opaque",
+      "producer_placement": [
+       [
+        "cp",
+        "Shard(seq)"
+       ],
+       [
+        "dp_r",
+        "Shard(batch)"
+       ],
+       [
+        "dp_s",
+        "Shard(batch)"
+       ],
+       [
+        "tp",
+        "Shard(seq)"
+       ]
+      ],
+      "transition": "AllGather",
+      "consumer_placement": [
+       [
+        "cp",
+        "Shard(seq)"
+       ],
+       [
+        "dp_r",
+        "Shard(batch)"
+       ],
+       [
+        "dp_s",
+        "Shard(batch)"
+       ],
+       [
+        "tp",
+        "Replicate"
+       ]
+      ],
+      "consumer_role": "RowLinear",
+      "tensor_signature": [
+       [
+        [
+         "batch",
+         "B"
+        ],
+        [
+         "model",
+         "D"
+        ],
+        [
+         "seq",
+         "S"
+        ]
+       ],
+       "f16",
+       "activation"
+      ],
+      "communication_group": "tp"
+     },
+     "proposed": "2*L",
+     "review": true,
+     "origins": [
+      {
+       "family": "backward_and_loss",
+       "term": "2*L",
+       "provenance": [
+        "Cotangent of an activation (§1.6.6)"
+       ]
+      }
+     ]
+    },
+    {
+     "template": {
+      "producer_role": "ColLinear",
+      "producer_placement": [
+       [
+        "cp",
+        "Shard(seq)"
+       ],
+       [
+        "dp_r",
+        "Shard(batch)"
+       ],
+       [
+        "dp_s",
+        "Shard(batch)"
+       ],
+       [
+        "tp",
+        "Partial(Sum)"
+       ]
+      ],
+      "transition": "ReduceScatter",
+      "consumer_placement": [
+       [
+        "cp",
+        "Shard(seq)"
+       ],
+       [
+        "dp_r",
+        "Shard(batch)"
+       ],
+       [
+        "dp_s",
+        "Shard(batch)"
+       ],
+       [
+        "tp",
+        "Shard(seq)"
+       ]
+      ],
+      "consumer_role": "Norm",
+      "tensor_signature": [
+       [
+        [
+         "batch",
+         "B"
+        ],
+        [
+         "model",
+         "D"
+        ],
+        [
+         "seq",
+         "S"
+        ]
+       ],
+       "f16",
+       "activation"
+      ],
+      "communication_group": "tp"
+     },
+     "proposed": "2*L",
+     "review": true,
+     "origins": [
+      {
+       "family": "backward_and_loss",
+       "term": "2*L",
+       "provenance": [
+        "Cotangent of an activation (§1.6.6)"
+       ]
+      }
+     ]
+    },
+    {
+     "template": {
+      "communication_group": "tp",
+      "consumer_placement": [
+       [
+        "cp",
+        "Shard(seq)"
+       ],
+       [
+        "dp_r",
+        "Shard(batch)"
+       ],
+       [
+        "dp_s",
+        "Shard(batch)"
+       ],
+       [
+        "tp",
+        "Shard(seq)"
+       ]
+      ],
+      "consumer_role": "Norm",
+      "producer_placement": [
+       [
+        "cp",
+        "Shard(seq)"
+       ],
+       [
+        "dp_r",
+        "Shard(batch)"
+       ],
+       [
+        "dp_s",
+        "Shard(batch)"
+       ],
+       [
+        "tp",
+        "Partial(Sum)"
+       ]
+      ],
+      "producer_role": "Embedding",
+      "tensor_signature": [
+       [
+        [
+         "batch",
+         "B"
+        ],
+        [
+         "model",
+         "D"
+        ],
+        [
+         "seq",
+         "S"
+        ]
+       ],
+       "f16",
+       "activation"
+      ],
+      "transition": "ReduceScatter"
+     },
+     "proposed": "1",
+     "review": false,
+     "origins": [
+      {
+       "family": "dense_activation",
+       "index": 0,
+       "term": "1",
+       "provenance": [
+        "torchtitan/models/common/decoder_sharding.py reviewed ShardingConfig boundaries",
+        "torchtitan/models/llama3/sharding.py::set_llama3_sharding_config",
+        "preregistration §1.4 placement transitions"
+       ]
+      }
+     ]
+    },
+    {
+     "template": {
+      "producer_role": "LMHead",
+      "producer_placement": [
+       [
+        "cp",
+        "Shard(seq)"
+       ],
+       [
+        "dp_r",
+        "Shard(batch)"
+       ],
+       [
+        "dp_s",
+        "Shard(batch)"
+       ],
+       [
+        "tp",
+        "Partial(Sum)"
+       ]
+      ],
+      "transition": "ReduceScatter",
+      "consumer_placement": [
+       [
+        "cp",
+        "Shard(seq)"
+       ],
+       [
+        "dp_r",
+        "Shard(batch)"
+       ],
+       [
+        "dp_s",
+        "Shard(batch)"
+       ],
+       [
+        "tp",
+        "Shard(seq)"
+       ]
+      ],
+      "consumer_role": "Norm",
+      "tensor_signature": [
+       [
+        [
+         "batch",
+         "B"
+        ],
+        [
+         "model",
+         "D"
+        ],
+        [
+         "seq",
+         "S"
+        ]
+       ],
+       "f16",
+       "activation"
+      ],
+      "communication_group": "tp"
+     },
+     "proposed": "1",
+     "review": true,
+     "origins": [
+      {
+       "family": "backward_and_loss",
+       "term": "1",
+       "provenance": [
+        "Cotangent of an activation (§1.6.6)"
+       ]
+      }
+     ]
+    },
+    {
+     "template": {
+      "communication_group": "tp",
+      "consumer_placement": [
+       [
+        "cp",
+        "Shard(seq)"
+       ],
+       [
+        "dp_r",
+        "Shard(batch)"
+       ],
+       [
+        "dp_s",
+        "Shard(batch)"
+       ],
+       [
+        "tp",
+        "Shard(seq)"
+       ]
+      ],
+      "consumer_role": "Opaque",
+      "producer_placement": [
+       [
+        "cp",
+        "Shard(seq)"
+       ],
+       [
+        "dp_r",
+        "Shard(batch)"
+       ],
+       [
+        "dp_s",
+        "Shard(batch)"
+       ],
+       [
+        "tp",
+        "Partial(Sum)"
+       ]
+      ],
+      "producer_role": "RowLinear",
+      "tensor_signature": [
+       [
+        [
+         "batch",
+         "B"
+        ],
+        [
+         "model",
+         "D"
+        ],
+        [
+         "seq",
+         "S"
+        ]
+       ],
+       "f16",
+       "activation"
+      ],
+      "transition": "ReduceScatter"
+     },
+     "proposed": "2*L",
+     "review": false,
+     "origins": [
+      {
+       "family": "dense_activation",
+       "index": 2,
+       "term": "2*L",
+       "provenance": [
+        "torchtitan/models/common/decoder_sharding.py reviewed ShardingConfig boundaries",
+        "torchtitan/models/llama3/sharding.py::set_llama3_sharding_config",
+        "preregistration §1.4 placement transitions"
+       ]
+      }
+     ]
+    },
+    {
+     "template": {
+      "producer_role": "Opaque",
+      "producer_placement": [
+       [
+        "cp",
+        "Shard(token)"
+       ],
+       [
+        "dp_r",
+        "Shard(token)"
+       ],
+       [
+        "dp_s",
+        "Shard(token)"
+       ],
+       [
+        "tp",
+        "Partial(Sum)"
+       ]
+      ],
+      "transition": "AllReduce",
+      "consumer_placement": [
+       [
+        "cp",
+        "Shard(token)"
+       ],
+       [
+        "dp_r",
+        "Shard(token)"
+       ],
+       [
+        "dp_s",
+        "Shard(token)"
+       ],
+       [
+        "tp",
+        "Replicate"
+       ]
+      ],
+      "consumer_role": "LossReduction",
+      "communication_group": "tp",
+      "tensor_signature": [
+       [
+        [
+         "axis_opaque",
+         "1"
+        ],
+        [
+         "token",
+         "B*S"
+        ]
+       ],
+       "f32",
+       "activation"
+      ]
+     },
+     "proposed": "1",
+     "review": true,
+     "origins": [
+      {
+       "family": "backward_and_loss",
+       "term": "1",
+       "provenance": [
+        "torchtitan/components/loss.py::_LossParallelCrossEntropy, log-probability of the label"
+       ]
+      }
+     ],
+     "open": "loss_chunks"
+    },
+    {
+     "template": {
+      "producer_role": "Opaque",
+      "producer_placement": [
+       [
+        "cp",
+        "Shard(token)"
+       ],
+       [
+        "dp_r",
+        "Shard(token)"
+       ],
+       [
+        "dp_s",
+        "Shard(token)"
+       ],
+       [
+        "tp",
+        "Partial(Max)"
+       ]
+      ],
+      "transition": "AllReduce",
+      "consumer_placement": [
+       [
+        "cp",
+        "Shard(token)"
+       ],
+       [
+        "dp_r",
+        "Shard(token)"
+       ],
+       [
+        "dp_s",
+        "Shard(token)"
+       ],
+       [
+        "tp",
+        "Replicate"
+       ]
+      ],
+      "consumer_role": "Opaque",
+      "communication_group": "tp",
+      "tensor_signature": [
+       [
+        [
+         "axis_opaque",
+         "1"
+        ],
+        [
+         "token",
+         "B*S"
+        ]
+       ],
+       "f32",
+       "activation"
+      ]
+     },
+     "proposed": "1",
+     "review": true,
+     "origins": [
+      {
+       "family": "backward_and_loss",
+       "term": "1",
+       "provenance": [
+        "torchtitan/components/loss.py::_LossParallelCrossEntropy, largest logit"
+       ]
+      }
+     ],
+     "open": "loss_chunks"
+    },
+    {
+     "template": {
+      "producer_role": "Opaque",
+      "producer_placement": [
+       [
+        "cp",
+        "Shard(token)"
+       ],
+       [
+        "dp_r",
+        "Shard(token)"
+       ],
+       [
+        "dp_s",
+        "Shard(token)"
+       ],
+       [
+        "tp",
+        "Partial(Sum)"
+       ]
+      ],
+      "transition": "AllReduce",
+      "consumer_placement": [
+       [
+        "cp",
+        "Shard(token)"
+       ],
+       [
+        "dp_r",
+        "Shard(token)"
+       ],
+       [
+        "dp_s",
+        "Shard(token)"
+       ],
+       [
+        "tp",
+        "Replicate"
+       ]
+      ],
+      "consumer_role": "Opaque",
+      "communication_group": "tp",
+      "tensor_signature": [
+       [
+        [
+         "axis_opaque",
+         "1"
+        ],
+        [
+         "token",
+         "B*S"
+        ]
+       ],
+       "f32",
+       "activation"
+      ]
+     },
+     "proposed": "1",
+     "review": true,
+     "origins": [
+      {
+       "family": "backward_and_loss",
+       "term": "1",
+       "provenance": [
+        "torchtitan/components/loss.py::_LossParallelCrossEntropy, softmax denominator"
+       ]
+      }
+     ],
+     "open": "loss_chunks"
+    }
+   ],
+   "count": 37,
+   "provisional_e6": {
+    "E6a": [
+     0,
+     37,
+     false
+    ],
+    "E6b": [
+     2,
+     37,
+     false
+    ],
+    "E6c": [
+     9,
+     74,
+     false
+    ],
+    "E6d": [
+     3,
+     84,
+     false
+    ],
+    "invalid_shard": 0
+   },
+   "transitions": {
+    "AllGather": 12,
+    "AllReduce": 11,
+    "ReduceScatter": 12,
+    "SendRecv": 2
+   },
+   "fingerprint": "26f1e577aeea368d040ef99c76b80c736aa93442d11d9206c515c7a7eb47c204"
+  },
+  "PE_moe": {
+   "templates": [
+    {
+     "template": {
+      "communication_group": "dp_s",
+      "consumer_placement": [
+       [
+        "dp_s",
+        "Replicate"
+       ],
+       [
+        "tp",
+        "Replicate"
+       ]
+      ],
+      "consumer_role": "Norm",
+      "producer_placement": [
+       [
+        "dp_s",
+        "Shard(kv_latent)"
+       ],
+       [
+        "tp",
+        "Replicate"
+       ]
+      ],
+      "producer_role": "OptimizerUpdate",
+      "tensor_signature": [
+       [
+        [
+         "kv_latent",
+         "Rkv"
+        ]
+       ],
+       "f16",
+       "param"
+      ],
+      "transition": "AllGather"
+     },
+     "proposed": "L",
+     "review": false,
+     "origins": [
+      {
+       "family": "moe_framework",
+       "index": 12,
+       "term": "L",
+       "provenance": [
+        "torchtitan/models/deepseek_v3/__init__.py::_debugmodel",
+        "torchtitan/models/deepseek_v3/model.py::Attention",
+        "torchtitan/models/deepseek_v3/sharding.py",
+        "preregistration §1.3 and §1.6.4.A",
+        "torchtitan/models/common/moe_sharding.py",
+        "torchtitan/distributed/fsdp.py::apply_fsdp_to_decoder"
+       ]
+      }
+     ]
+    },
+    {
+     "template": {
+      "communication_group": "dp_s",
+      "consumer_placement": [
+       [
+        "dp_s",
+        "Replicate"
+       ],
+       [
+        "tp",
+        "Replicate"
+       ]
+      ],
+      "consumer_role": "Norm",
+      "producer_placement": [
+       [
+        "dp_s",
+        "Shard(model)"
+       ],
+       [
+        "tp",
+        "Replicate"
+       ]
+      ],
+      "producer_role": "OptimizerUpdate",
+      "tensor_signature": [
+       [
+        [
+         "model",
+         "D"
+        ]
+       ],
+       "f16",
+       "param"
+      ],
+      "transition": "AllGather"
+     },
+     "proposed": "2*L+1",
+     "review": true,
+     "origins": [
+      {
+       "family": "moe_framework",
+       "index": 2,
+       "term": "1",
+       "provenance": [
+        "torchtitan/models/deepseek_v3/__init__.py::_debugmodel",
+        "torchtitan/models/deepseek_v3/model.py::Attention",
+        "torchtitan/models/deepseek_v3/sharding.py",
+        "preregistration §1.3 and §1.6.4.A",
+        "torchtitan/models/common/moe_sharding.py",
+        "torchtitan/distributed/fsdp.py::apply_fsdp_to_decoder"
+       ]
+      },
+      {
+       "family": "moe_framework",
+       "index": 6,
+       "term": "2*L",
+       "provenance": [
+        "torchtitan/models/deepseek_v3/__init__.py::_debugmodel",
+        "torchtitan/models/deepseek_v3/model.py::Attention",
+        "torchtitan/models/deepseek_v3/sharding.py",
+        "preregistration §1.3 and §1.6.4.A",
+        "torchtitan/models/common/moe_sharding.py",
+        "torchtitan/distributed/fsdp.py::apply_fsdp_to_decoder"
+       ]
+      }
+     ]
+    },
+    {
+     "template": {
+      "communication_group": "dp_s",
+      "consumer_placement": [
+       [
+        "dp_s",
+        "Replicate"
+       ],
+       [
+        "tp",
+        "Replicate"
+       ]
+      ],
+      "consumer_role": "Router",
+      "producer_placement": [
+       [
+        "dp_s",
+        "Shard(expert)"
+       ],
+       [
+        "tp",
+        "Replicate"
+       ]
+      ],
+      "producer_role": "OptimizerUpdate",
+      "tensor_signature": [
+       [
+        [
+         "expert",
+         "E"
+        ],
+        [
+         "input_feature",
+         "D"
+        ]
+       ],
+       "f16",
+       "param"
+      ],
+      "transition": "AllGather"
+     },
+     "proposed": "L_moe",
+     "review": false,
+     "origins": [
+      {
+       "family": "moe_framework",
+       "index": 22,
+       "term": "L_moe",
+       "provenance": [
+        "torchtitan/models/deepseek_v3/__init__.py::_debugmodel",
+        "torchtitan/models/common/moe.py::GroupedExperts",
+        "torchtitan/models/common/moe_sharding.py",
+        "preregistration §1.3 and §1.6.4.A",
+        "torchtitan/models/common/moe_sharding.py",
+        "torchtitan/distributed/fsdp.py::apply_fsdp_to_decoder"
+       ]
+      }
+     ]
+    },
+    {
+     "template": {
+      "communication_group": "dp_s",
+      "consumer_placement": [
+       [
+        "dp_s",
+        "Replicate"
+       ],
+       [
+        "tp",
+        "Replicate"
+       ]
+      ],
+      "consumer_role": "TPReplicatedLinear",
+      "producer_placement": [
+       [
+        "dp_s",
+        "Shard(output_feature)"
+       ],
+       [
+        "tp",
+        "Replicate"
+       ]
+      ],
+      "producer_role": "OptimizerUpdate",
+      "tensor_signature": [
+       [
+        [
+         "input_feature",
+         "D"
+        ],
+        [
+         "output_feature",
+         "Rkv+Qr"
+        ]
+       ],
+       "f16",
+       "param"
+      ],
+      "transition": "AllGather"
+     },
+     "proposed": "L",
+     "review": false,
+     "origins": [
+      {
+       "family": "moe_framework",
+       "index": 10,
+       "term": "L",
+       "provenance": [
+        "torchtitan/models/deepseek_v3/__init__.py::_debugmodel",
+        "torchtitan/models/deepseek_v3/model.py::Attention",
+        "torchtitan/models/deepseek_v3/sharding.py",
+        "preregistration §1.3 and §1.6.4.A",
+        "torchtitan/models/common/moe_sharding.py",
+        "torchtitan/distributed/fsdp.py::apply_fsdp_to_decoder"
+       ]
+      }
+     ]
+    },
+    {
+     "template": {
+      "communication_group": "dp_s",
+      "consumer_placement": [
+       [
+        "dp_s",
+        "Replicate"
+       ],
+       [
+        "tp",
+        "Shard(input_feature)"
+       ]
+      ],
+      "consumer_role": "RowLinear",
+      "producer_placement": [
+       [
+        "dp_s",
+        "Shard(output_feature)"
+       ],
+       [
+        "tp",
+        "Shard(input_feature)"
+       ]
+      ],
+      "producer_role": "OptimizerUpdate",
+      "tensor_signature": [
+       [
+        [
+         "input_feature",
+         "2*F"
+        ],
+        [
+         "output_feature",
+         "D"
+        ]
+       ],
+       "f16",
+       "param"
+      ],
+      "transition": "AllGather"
+     },
+     "proposed": "L_moe",
+     "review": false,
+     "origins": [
+      {
+       "family": "moe_framework",
+       "index": 26,
+       "term": "L_moe",
+       "provenance": [
+        "torchtitan/models/deepseek_v3/__init__.py::_debugmodel",
+        "torchtitan/models/common/moe.py::GroupedExperts",
+        "torchtitan/models/common/moe_sharding.py",
+        "preregistration §1.3 and §1.6.4.A",
+        "torchtitan/models/common/moe_sharding.py",
+        "torchtitan/distributed/fsdp.py::apply_fsdp_to_decoder"
+       ]
+      }
+     ]
+    },
+    {
+     "template": {
+      "communication_group": "dp_s",
+      "consumer_placement": [
+       [
+        "dp_s",
+        "Replicate"
+       ],
+       [
+        "tp",
+        "Shard(input_feature)"
+       ]
+      ],
+      "consumer_role": "RowLinear",
+      "producer_placement": [
+       [
+        "dp_s",
+        "Shard(output_feature)"
+       ],
+       [
+        "tp",
+        "Shard(input_feature)"
+       ]
+      ],
+      "producer_role": "OptimizerUpdate",
+      "tensor_signature": [
+       [
+        [
+         "input_feature",
+         "Fd"
+        ],
+        [
+         "output_feature",
+         "D"
+        ]
+       ],
+       "f16",
+       "param"
+      ],
+      "transition": "AllGather"
+     },
+     "proposed": "L-L_moe",
+     "review": false,
+     "origins": [
+      {
+       "family": "moe_framework",
+       "index": 20,
+       "term": "L-L_moe",
+       "provenance": [
+        "torchtitan/models/deepseek_v3/__init__.py::_debugmodel",
+        "torchtitan/models/deepseek_v3/model.py::Attention",
+        "torchtitan/models/deepseek_v3/sharding.py",
+        "preregistration §1.3 and §1.6.4.A",
+        "torchtitan/models/common/moe_sharding.py",
+        "torchtitan/distributed/fsdp.py::apply_fsdp_to_decoder"
+       ]
+      }
+     ]
+    },
+    {
+     "template": {
+      "communication_group": "dp_s",
+      "consumer_placement": [
+       [
+        "dp_s",
+        "Replicate"
+       ],
+       [
+        "tp",
+        "Shard(input_feature)"
+       ]
+      ],
+      "consumer_role": "RowLinear",
+      "producer_placement": [
+       [
+        "dp_s",
+        "Shard(output_feature)"
+       ],
+       [
+        "tp",
+        "Shard(input_feature)"
+       ]
+      ],
+      "producer_role": "OptimizerUpdate",
+      "tensor_signature": [
+       [
+        [
+         "input_feature",
+         "H*Dv"
+        ],
+        [
+         "output_feature",
+         "D"
+        ]
+       ],
+       "f16",
+       "param"
+      ],
+      "transition": "AllGather"
+     },
+     "proposed": "L",
+     "review": false,
+     "origins": [
+      {
+       "family": "moe_framework",
+       "index": 16,
+       "term": "L",
+       "provenance": [
+        "torchtitan/models/deepseek_v3/__init__.py::_debugmodel",
+        "torchtitan/models/deepseek_v3/model.py::Attention",
+        "torchtitan/models/deepseek_v3/sharding.py",
+        "preregistration §1.3 and §1.6.4.A",
+        "torchtitan/models/common/moe_sharding.py",
+        "torchtitan/distributed/fsdp.py::apply_fsdp_to_decoder"
+       ]
+      }
+     ]
+    },
+    {
+     "template": {
+      "communication_group": "dp_s",
+      "consumer_placement": [
+       [
+        "dp_s",
+        "Replicate"
+       ],
+       [
+        "tp",
+        "Shard(output_feature)"
+       ]
+      ],
+      "consumer_role": "ColLinear",
+      "producer_placement": [
+       [
+        "dp_s",
+        "Shard(output_feature)"
+       ],
+       [
+        "tp",
+        "Shard(output_feature)"
+       ]
+      ],
+      "producer_role": "OptimizerUpdate",
+      "tensor_signature": [
+       [
+        [
+         "input_feature",
+         "D"
+        ],
+        [
+         "output_feature",
+         "2*F"
+        ]
+       ],
+       "f16",
+       "param"
+      ],
+      "transition": "AllGather"
+     },
+     "proposed": "2*L_moe",
+     "review": false,
+     "origins": [
+      {
+       "family": "moe_framework",
+       "index": 24,
+       "term": "2*L_moe",
+       "provenance": [
+        "torchtitan/models/deepseek_v3/__init__.py::_debugmodel",
+        "torchtitan/models/common/moe.py::GroupedExperts",
+        "torchtitan/models/common/moe_sharding.py",
+        "preregistration §1.3 and §1.6.4.A",
+        "torchtitan/models/common/moe_sharding.py",
+        "torchtitan/distributed/fsdp.py::apply_fsdp_to_decoder"
+       ]
+      }
+     ]
+    },
+    {
+     "template": {
+      "communication_group": "dp_s",
+      "consumer_placement": [
+       [
+        "dp_s",
+        "Replicate"
+       ],
+       [
+        "tp",
+        "Shard(output_feature)"
+       ]
+      ],
+      "consumer_role": "ColLinear",
+      "producer_placement": [
+       [
+        "dp_s",
+        "Shard(output_feature)"
+       ],
+       [
+        "tp",
+        "Shard(output_feature)"
+       ]
+      ],
+      "producer_role": "OptimizerUpdate",
+      "tensor_signature": [
+       [
+        [
+         "input_feature",
+         "D"
+        ],
+        [
+         "output_feature",
+         "Fd"
+        ]
+       ],
+       "f16",
+       "param"
+      ],
+      "transition": "AllGather"
+     },
+     "proposed": "2*(L-L_moe)",
+     "review": false,
+     "origins": [
+      {
+       "family": "moe_framework",
+       "index": 18,
+       "term": "2*(L-L_moe)",
+       "provenance": [
+        "torchtitan/models/deepseek_v3/__init__.py::_debugmodel",
+        "torchtitan/models/deepseek_v3/model.py::Attention",
+        "torchtitan/models/deepseek_v3/sharding.py",
+        "preregistration §1.3 and §1.6.4.A",
+        "torchtitan/models/common/moe_sharding.py",
+        "torchtitan/distributed/fsdp.py::apply_fsdp_to_decoder"
+       ]
+      }
+     ]
+    },
+    {
+     "template": {
+      "communication_group": "dp_s",
+      "consumer_placement": [
+       [
+        "dp_s",
+        "Replicate"
+       ],
+       [
+        "tp",
+        "Shard(output_feature)"
+       ]
+      ],
+      "consumer_role": "ColLinear",
+      "producer_placement": [
+       [
+        "dp_s",
+        "Shard(output_feature)"
+       ],
+       [
+        "tp",
+        "Shard(output_feature)"
+       ]
+      ],
+      "producer_role": "OptimizerUpdate",
+      "tensor_signature": [
+       [
+        [
+         "input_feature",
+         "D"
+        ],
+        [
+         "output_feature",
+         "H*(Qn+Qr)"
+        ]
+       ],
+       "f16",
+       "param"
+      ],
+      "transition": "AllGather"
+     },
+     "proposed": "L",
+     "review": false,
+     "origins": [
+      {
+       "family": "moe_framework",
+       "index": 8,
+       "term": "L",
+       "provenance": [
+        "torchtitan/models/deepseek_v3/__init__.py::_debugmodel",
+        "torchtitan/models/deepseek_v3/model.py::Attention",
+        "torchtitan/models/deepseek_v3/sharding.py",
+        "preregistration §1.3 and §1.6.4.A",
+        "torchtitan/models/common/moe_sharding.py",
+        "torchtitan/distributed/fsdp.py::apply_fsdp_to_decoder"
+       ]
+      }
+     ]
+    },
+    {
+     "template": {
+      "communication_group": "dp_s",
+      "consumer_placement": [
+       [
+        "dp_s",
+        "Replicate"
+       ],
+       [
+        "tp",
+        "Shard(output_feature)"
+       ]
+      ],
+      "consumer_role": "ColLinear",
+      "producer_placement": [
+       [
+        "dp_s",
+        "Shard(output_feature)"
+       ],
+       [
+        "tp",
+        "Shard(output_feature)"
+       ]
+      ],
+      "producer_role": "OptimizerUpdate",
+      "tensor_signature": [
+       [
+        [
+         "input_feature",
+         "Rkv"
+        ],
+        [
+         "output_feature",
+         "H*(Qn+Dv)"
+        ]
+       ],
+       "f16",
+       "param"
+      ],
+      "transition": "AllGather"
+     },
+     "proposed": "L",
+     "review": false,
+     "origins": [
+      {
+       "family": "moe_framework",
+       "index": 14,
+       "term": "L",
+       "provenance": [
+        "torchtitan/models/deepseek_v3/__init__.py::_debugmodel",
+        "torchtitan/models/deepseek_v3/model.py::Attention",
+        "torchtitan/models/deepseek_v3/sharding.py",
+        "preregistration §1.3 and §1.6.4.A",
+        "torchtitan/models/common/moe_sharding.py",
+        "torchtitan/distributed/fsdp.py::apply_fsdp_to_decoder"
+       ]
+      }
+     ]
+    },
+    {
+     "template": {
+      "communication_group": "dp_s",
+      "consumer_placement": [
+       [
+        "dp_s",
+        "Replicate"
+       ],
+       [
+        "tp",
+        "Shard(vocab)"
+       ]
+      ],
+      "consumer_role": "Embedding",
+      "producer_placement": [
+       [
+        "dp_s",
+        "Shard(vocab)"
+       ],
+       [
+        "tp",
+        "Shard(vocab)"
+       ]
+      ],
+      "producer_role": "OptimizerUpdate",
+      "tensor_signature": [
+       [
+        [
+         "output_feature",
+         "D"
+        ],
+        [
+         "vocab",
+         "V"
+        ]
+       ],
+       "f16",
+       "param"
+      ],
+      "transition": "AllGather"
+     },
+     "proposed": "1",
+     "review": false,
+     "origins": [
+      {
+       "family": "moe_framework",
+       "index": 0,
+       "term": "1",
+       "provenance": [
+        "torchtitan/models/deepseek_v3/__init__.py::_debugmodel",
+        "torchtitan/models/deepseek_v3/model.py::Attention",
+        "torchtitan/models/deepseek_v3/sharding.py",
+        "preregistration §1.3 and §1.6.4.A",
+        "torchtitan/models/common/moe_sharding.py",
+        "torchtitan/distributed/fsdp.py::apply_fsdp_to_decoder"
+       ]
+      }
+     ]
+    },
+    {
+     "template": {
+      "communication_group": "dp_s",
+      "consumer_placement": [
+       [
+        "dp_s",
+        "Replicate"
+       ],
+       [
+        "tp",
+        "Shard(vocab)"
+       ]
+      ],
+      "consumer_role": "LMHead",
+      "producer_placement": [
+       [
+        "dp_s",
+        "Shard(vocab)"
+       ],
+       [
+        "tp",
+        "Shard(vocab)"
+       ]
+      ],
+      "producer_role": "OptimizerUpdate",
+      "tensor_signature": [
+       [
+        [
+         "input_feature",
+         "D"
+        ],
+        [
+         "vocab",
+         "V"
+        ]
+       ],
+       "f16",
+       "param"
+      ],
+      "transition": "AllGather"
+     },
+     "proposed": "1",
+     "review": false,
+     "origins": [
+      {
+       "family": "moe_framework",
+       "index": 4,
+       "term": "1",
+       "provenance": [
+        "torchtitan/models/deepseek_v3/__init__.py::_debugmodel",
+        "torchtitan/models/deepseek_v3/model.py::Attention",
+        "torchtitan/models/deepseek_v3/sharding.py",
+        "preregistration §1.3 and §1.6.4.A",
+        "torchtitan/models/common/moe_sharding.py",
+        "torchtitan/distributed/fsdp.py::apply_fsdp_to_decoder"
+       ]
+      }
+     ]
+    },
+    {
+     "template": {
+      "communication_group": "dp_s",
+      "consumer_placement": [
+       [
+        "dp_s",
+        "Shard(expert)"
+       ],
+       [
+        "tp",
+        "Replicate"
+       ]
+      ],
+      "consumer_role": "OptimizerUpdate",
+      "producer_placement": [
+       [
+        "dp_s",
+        "Partial(Sum)"
+       ],
+       [
+        "tp",
+        "Replicate"
+       ]
+      ],
+      "producer_role": "Router",
+      "tensor_signature": [
+       [
+        [
+         "expert",
+         "E"
+        ],
+        [
+         "input_feature",
+         "D"
+        ]
+       ],
+       "f32",
+       "grad"
+      ],
+      "transition": "ReduceScatter"
+     },
+     "proposed": "L_moe",
+     "review": false,
+     "origins": [
+      {
+       "family": "moe_framework",
+       "index": 23,
+       "term": "L_moe",
+       "provenance": [
+        "torchtitan/models/deepseek_v3/__init__.py::_debugmodel",
+        "torchtitan/models/common/moe.py::GroupedExperts",
+        "torchtitan/models/common/moe_sharding.py",
+        "preregistration §1.3 and §1.6.4.A",
+        "torchtitan/models/common/moe_sharding.py",
+        "torchtitan/distributed/fsdp.py::apply_fsdp_to_decoder"
+       ]
+      }
+     ]
+    },
+    {
+     "template": {
+      "communication_group": "dp_s",
+      "consumer_placement": [
+       [
+        "dp_s",
+        "Shard(kv_latent)"
+       ],
+       [
+        "tp",
+        "Replicate"
+       ]
+      ],
+      "consumer_role": "OptimizerUpdate",
+      "producer_placement": [
+       [
+        "dp_s",
+        "Partial(Sum)"
+       ],
+       [
+        "tp",
+        "Replicate"
+       ]
+      ],
+      "producer_role": "Norm",
+      "tensor_signature": [
+       [
+        [
+         "kv_latent",
+         "Rkv"
+        ]
+       ],
+       "f32",
+       "grad"
+      ],
+      "transition": "ReduceScatter"
+     },
+     "proposed": "L",
+     "review": false,
+     "origins": [
+      {
+       "family": "moe_framework",
+       "index": 13,
+       "term": "L",
+       "provenance": [
+        "torchtitan/models/deepseek_v3/__init__.py::_debugmodel",
+        "torchtitan/models/deepseek_v3/model.py::Attention",
+        "torchtitan/models/deepseek_v3/sharding.py",
+        "preregistration §1.3 and §1.6.4.A",
+        "torchtitan/models/common/moe_sharding.py",
+        "torchtitan/distributed/fsdp.py::apply_fsdp_to_decoder"
+       ]
+      }
+     ]
+    },
+    {
+     "template": {
+      "communication_group": "dp_s",
+      "consumer_placement": [
+       [
+        "dp_s",
+        "Shard(model)"
+       ],
+       [
+        "tp",
+        "Replicate"
+       ]
+      ],
+      "consumer_role": "OptimizerUpdate",
+      "producer_placement": [
+       [
+        "dp_s",
+        "Partial(Sum)"
+       ],
+       [
+        "tp",
+        "Replicate"
+       ]
+      ],
+      "producer_role": "Norm",
+      "tensor_signature": [
+       [
+        [
+         "model",
+         "D"
+        ]
+       ],
+       "f32",
+       "grad"
+      ],
+      "transition": "ReduceScatter"
+     },
+     "proposed": "2*L+1",
+     "review": true,
+     "origins": [
+      {
+       "family": "moe_framework",
+       "index": 3,
+       "term": "1",
+       "provenance": [
+        "torchtitan/models/deepseek_v3/__init__.py::_debugmodel",
+        "torchtitan/models/deepseek_v3/model.py::Attention",
+        "torchtitan/models/deepseek_v3/sharding.py",
+        "preregistration §1.3 and §1.6.4.A",
+        "torchtitan/models/common/moe_sharding.py",
+        "torchtitan/distributed/fsdp.py::apply_fsdp_to_decoder"
+       ]
+      },
+      {
+       "family": "moe_framework",
+       "index": 7,
+       "term": "2*L",
+       "provenance": [
+        "torchtitan/models/deepseek_v3/__init__.py::_debugmodel",
+        "torchtitan/models/deepseek_v3/model.py::Attention",
+        "torchtitan/models/deepseek_v3/sharding.py",
+        "preregistration §1.3 and §1.6.4.A",
+        "torchtitan/models/common/moe_sharding.py",
+        "torchtitan/distributed/fsdp.py::apply_fsdp_to_decoder"
+       ]
+      }
+     ]
+    },
+    {
+     "template": {
+      "communication_group": "dp_s",
+      "consumer_placement": [
+       [
+        "dp_s",
+        "Shard(output_feature)"
+       ],
+       [
+        "tp",
+        "Replicate"
+       ]
+      ],
+      "consumer_role": "OptimizerUpdate",
+      "producer_placement": [
+       [
+        "dp_s",
+        "Partial(Sum)"
+       ],
+       [
+        "tp",
+        "Replicate"
+       ]
+      ],
+      "producer_role": "TPReplicatedLinear",
+      "tensor_signature": [
+       [
+        [
+         "input_feature",
+         "D"
+        ],
+        [
+         "output_feature",
+         "Rkv+Qr"
+        ]
+       ],
+       "f32",
+       "grad"
+      ],
+      "transition": "ReduceScatter"
+     },
+     "proposed": "L",
+     "review": false,
+     "origins": [
+      {
+       "family": "moe_framework",
+       "index": 11,
+       "term": "L",
+       "provenance": [
+        "torchtitan/models/deepseek_v3/__init__.py::_debugmodel",
+        "torchtitan/models/deepseek_v3/model.py::Attention",
+        "torchtitan/models/deepseek_v3/sharding.py",
+        "preregistration §1.3 and §1.6.4.A",
+        "torchtitan/models/common/moe_sharding.py",
+        "torchtitan/distributed/fsdp.py::apply_fsdp_to_decoder"
+       ]
+      }
+     ]
+    },
+    {
+     "template": {
+      "communication_group": "dp_s",
+      "consumer_placement": [
+       [
+        "dp_s",
+        "Shard(output_feature)"
+       ],
+       [
+        "tp",
+        "Shard(input_feature)"
+       ]
+      ],
+      "consumer_role": "OptimizerUpdate",
+      "producer_placement": [
+       [
+        "dp_s",
+        "Partial(Sum)"
+       ],
+       [
+        "tp",
+        "Shard(input_feature)"
+       ]
+      ],
+      "producer_role": "RowLinear",
+      "tensor_signature": [
+       [
+        [
+         "input_feature",
+         "2*F"
+        ],
+        [
+         "output_feature",
+         "D"
+        ]
+       ],
+       "f32",
+       "grad"
+      ],
+      "transition": "ReduceScatter"
+     },
+     "proposed": "L_moe",
+     "review": false,
+     "origins": [
+      {
+       "family": "moe_framework",
+       "index": 27,
+       "term": "L_moe",
+       "provenance": [
+        "torchtitan/models/deepseek_v3/__init__.py::_debugmodel",
+        "torchtitan/models/common/moe.py::GroupedExperts",
+        "torchtitan/models/common/moe_sharding.py",
+        "preregistration §1.3 and §1.6.4.A",
+        "torchtitan/models/common/moe_sharding.py",
+        "torchtitan/distributed/fsdp.py::apply_fsdp_to_decoder"
+       ]
+      }
+     ]
+    },
+    {
+     "template": {
+      "communication_group": "dp_s",
+      "consumer_placement": [
+       [
+        "dp_s",
+        "Shard(output_feature)"
+       ],
+       [
+        "tp",
+        "Shard(input_feature)"
+       ]
+      ],
+      "consumer_role": "OptimizerUpdate",
+      "producer_placement": [
+       [
+        "dp_s",
+        "Partial(Sum)"
+       ],
+       [
+        "tp",
+        "Shard(input_feature)"
+       ]
+      ],
+      "producer_role": "RowLinear",
+      "tensor_signature": [
+       [
+        [
+         "input_feature",
+         "Fd"
+        ],
+        [
+         "output_feature",
+         "D"
+        ]
+       ],
+       "f32",
+       "grad"
+      ],
+      "transition": "ReduceScatter"
+     },
+     "proposed": "L-L_moe",
+     "review": false,
+     "origins": [
+      {
+       "family": "moe_framework",
+       "index": 21,
+       "term": "L-L_moe",
+       "provenance": [
+        "torchtitan/models/deepseek_v3/__init__.py::_debugmodel",
+        "torchtitan/models/deepseek_v3/model.py::Attention",
+        "torchtitan/models/deepseek_v3/sharding.py",
+        "preregistration §1.3 and §1.6.4.A",
+        "torchtitan/models/common/moe_sharding.py",
+        "torchtitan/distributed/fsdp.py::apply_fsdp_to_decoder"
+       ]
+      }
+     ]
+    },
+    {
+     "template": {
+      "communication_group": "dp_s",
+      "consumer_placement": [
+       [
+        "dp_s",
+        "Shard(output_feature)"
+       ],
+       [
+        "tp",
+        "Shard(input_feature)"
+       ]
+      ],
+      "consumer_role": "OptimizerUpdate",
+      "producer_placement": [
+       [
+        "dp_s",
+        "Partial(Sum)"
+       ],
+       [
+        "tp",
+        "Shard(input_feature)"
+       ]
+      ],
+      "producer_role": "RowLinear",
+      "tensor_signature": [
+       [
+        [
+         "input_feature",
+         "H*Dv"
+        ],
+        [
+         "output_feature",
+         "D"
+        ]
+       ],
+       "f32",
+       "grad"
+      ],
+      "transition": "ReduceScatter"
+     },
+     "proposed": "L",
+     "review": false,
+     "origins": [
+      {
+       "family": "moe_framework",
+       "index": 17,
+       "term": "L",
+       "provenance": [
+        "torchtitan/models/deepseek_v3/__init__.py::_debugmodel",
+        "torchtitan/models/deepseek_v3/model.py::Attention",
+        "torchtitan/models/deepseek_v3/sharding.py",
+        "preregistration §1.3 and §1.6.4.A",
+        "torchtitan/models/common/moe_sharding.py",
+        "torchtitan/distributed/fsdp.py::apply_fsdp_to_decoder"
+       ]
+      }
+     ]
+    },
+    {
+     "template": {
+      "communication_group": "dp_s",
+      "consumer_placement": [
+       [
+        "dp_s",
+        "Shard(output_feature)"
+       ],
+       [
+        "tp",
+        "Shard(output_feature)"
+       ]
+      ],
+      "consumer_role": "OptimizerUpdate",
+      "producer_placement": [
+       [
+        "dp_s",
+        "Partial(Sum)"
+       ],
+       [
+        "tp",
+        "Shard(output_feature)"
+       ]
+      ],
+      "producer_role": "ColLinear",
+      "tensor_signature": [
+       [
+        [
+         "input_feature",
+         "D"
+        ],
+        [
+         "output_feature",
+         "2*F"
+        ]
+       ],
+       "f32",
+       "grad"
+      ],
+      "transition": "ReduceScatter"
+     },
+     "proposed": "2*L_moe",
+     "review": false,
+     "origins": [
+      {
+       "family": "moe_framework",
+       "index": 25,
+       "term": "2*L_moe",
+       "provenance": [
+        "torchtitan/models/deepseek_v3/__init__.py::_debugmodel",
+        "torchtitan/models/common/moe.py::GroupedExperts",
+        "torchtitan/models/common/moe_sharding.py",
+        "preregistration §1.3 and §1.6.4.A",
+        "torchtitan/models/common/moe_sharding.py",
+        "torchtitan/distributed/fsdp.py::apply_fsdp_to_decoder"
+       ]
+      }
+     ]
+    },
+    {
+     "template": {
+      "communication_group": "dp_s",
+      "consumer_placement": [
+       [
+        "dp_s",
+        "Shard(output_feature)"
+       ],
+       [
+        "tp",
+        "Shard(output_feature)"
+       ]
+      ],
+      "consumer_role": "OptimizerUpdate",
+      "producer_placement": [
+       [
+        "dp_s",
+        "Partial(Sum)"
+       ],
+       [
+        "tp",
+        "Shard(output_feature)"
+       ]
+      ],
+      "producer_role": "ColLinear",
+      "tensor_signature": [
+       [
+        [
+         "input_feature",
+         "D"
+        ],
+        [
+         "output_feature",
+         "Fd"
+        ]
+       ],
+       "f32",
+       "grad"
+      ],
+      "transition": "ReduceScatter"
+     },
+     "proposed": "2*(L-L_moe)",
+     "review": false,
+     "origins": [
+      {
+       "family": "moe_framework",
+       "index": 19,
+       "term": "2*(L-L_moe)",
+       "provenance": [
+        "torchtitan/models/deepseek_v3/__init__.py::_debugmodel",
+        "torchtitan/models/deepseek_v3/model.py::Attention",
+        "torchtitan/models/deepseek_v3/sharding.py",
+        "preregistration §1.3 and §1.6.4.A",
+        "torchtitan/models/common/moe_sharding.py",
+        "torchtitan/distributed/fsdp.py::apply_fsdp_to_decoder"
+       ]
+      }
+     ]
+    },
+    {
+     "template": {
+      "communication_group": "dp_s",
+      "consumer_placement": [
+       [
+        "dp_s",
+        "Shard(output_feature)"
+       ],
+       [
+        "tp",
+        "Shard(output_feature)"
+       ]
+      ],
+      "consumer_role": "OptimizerUpdate",
+      "producer_placement": [
+       [
+        "dp_s",
+        "Partial(Sum)"
+       ],
+       [
+        "tp",
+        "Shard(output_feature)"
+       ]
+      ],
+      "producer_role": "ColLinear",
+      "tensor_signature": [
+       [
+        [
+         "input_feature",
+         "D"
+        ],
+        [
+         "output_feature",
+         "H*(Qn+Qr)"
+        ]
+       ],
+       "f32",
+       "grad"
+      ],
+      "transition": "ReduceScatter"
+     },
+     "proposed": "L",
+     "review": false,
+     "origins": [
+      {
+       "family": "moe_framework",
+       "index": 9,
+       "term": "L",
+       "provenance": [
+        "torchtitan/models/deepseek_v3/__init__.py::_debugmodel",
+        "torchtitan/models/deepseek_v3/model.py::Attention",
+        "torchtitan/models/deepseek_v3/sharding.py",
+        "preregistration §1.3 and §1.6.4.A",
+        "torchtitan/models/common/moe_sharding.py",
+        "torchtitan/distributed/fsdp.py::apply_fsdp_to_decoder"
+       ]
+      }
+     ]
+    },
+    {
+     "template": {
+      "communication_group": "dp_s",
+      "consumer_placement": [
+       [
+        "dp_s",
+        "Shard(output_feature)"
+       ],
+       [
+        "tp",
+        "Shard(output_feature)"
+       ]
+      ],
+      "consumer_role": "OptimizerUpdate",
+      "producer_placement": [
+       [
+        "dp_s",
+        "Partial(Sum)"
+       ],
+       [
+        "tp",
+        "Shard(output_feature)"
+       ]
+      ],
+      "producer_role": "ColLinear",
+      "tensor_signature": [
+       [
+        [
+         "input_feature",
+         "Rkv"
+        ],
+        [
+         "output_feature",
+         "H*(Qn+Dv)"
+        ]
+       ],
+       "f32",
+       "grad"
+      ],
+      "transition": "ReduceScatter"
+     },
+     "proposed": "L",
+     "review": false,
+     "origins": [
+      {
+       "family": "moe_framework",
+       "index": 15,
+       "term": "L",
+       "provenance": [
+        "torchtitan/models/deepseek_v3/__init__.py::_debugmodel",
+        "torchtitan/models/deepseek_v3/model.py::Attention",
+        "torchtitan/models/deepseek_v3/sharding.py",
+        "preregistration §1.3 and §1.6.4.A",
+        "torchtitan/models/common/moe_sharding.py",
+        "torchtitan/distributed/fsdp.py::apply_fsdp_to_decoder"
+       ]
+      }
+     ]
+    },
+    {
+     "template": {
+      "communication_group": "dp_s",
+      "consumer_placement": [
+       [
+        "dp_s",
+        "Shard(vocab)"
+       ],
+       [
+        "tp",
+        "Shard(vocab)"
+       ]
+      ],
+      "consumer_role": "OptimizerUpdate",
+      "producer_placement": [
+       [
+        "dp_s",
+        "Partial(Sum)"
+       ],
+       [
+        "tp",
+        "Shard(vocab)"
+       ]
+      ],
+      "producer_role": "Embedding",
+      "tensor_signature": [
+       [
+        [
+         "output_feature",
+         "D"
+        ],
+        [
+         "vocab",
+         "V"
+        ]
+       ],
+       "f32",
+       "grad"
+      ],
+      "transition": "ReduceScatter"
+     },
+     "proposed": "1",
+     "review": false,
+     "origins": [
+      {
+       "family": "moe_framework",
+       "index": 1,
+       "term": "1",
+       "provenance": [
+        "torchtitan/models/deepseek_v3/__init__.py::_debugmodel",
+        "torchtitan/models/deepseek_v3/model.py::Attention",
+        "torchtitan/models/deepseek_v3/sharding.py",
+        "preregistration §1.3 and §1.6.4.A",
+        "torchtitan/models/common/moe_sharding.py",
+        "torchtitan/distributed/fsdp.py::apply_fsdp_to_decoder"
+       ]
+      }
+     ]
+    },
+    {
+     "template": {
+      "communication_group": "dp_s",
+      "consumer_placement": [
+       [
+        "dp_s",
+        "Shard(vocab)"
+       ],
+       [
+        "tp",
+        "Shard(vocab)"
+       ]
+      ],
+      "consumer_role": "OptimizerUpdate",
+      "producer_placement": [
+       [
+        "dp_s",
+        "Partial(Sum)"
+       ],
+       [
+        "tp",
+        "Shard(vocab)"
+       ]
+      ],
+      "producer_role": "LMHead",
+      "tensor_signature": [
+       [
+        [
+         "input_feature",
+         "D"
+        ],
+        [
+         "vocab",
+         "V"
+        ]
+       ],
+       "f32",
+       "grad"
+      ],
+      "transition": "ReduceScatter"
+     },
+     "proposed": "1",
+     "review": false,
+     "origins": [
+      {
+       "family": "moe_framework",
+       "index": 5,
+       "term": "1",
+       "provenance": [
+        "torchtitan/models/deepseek_v3/__init__.py::_debugmodel",
+        "torchtitan/models/deepseek_v3/model.py::Attention",
+        "torchtitan/models/deepseek_v3/sharding.py",
+        "preregistration §1.3 and §1.6.4.A",
+        "torchtitan/models/common/moe_sharding.py",
+        "torchtitan/distributed/fsdp.py::apply_fsdp_to_decoder"
+       ]
+      }
+     ]
+    },
+    {
+     "template": {
+      "communication_group": "efsdp",
+      "consumer_placement": [
+       [
+        "efsdp",
+        "Replicate"
+       ],
+       [
+        "ep",
+        "Shard(expert)"
+       ]
+      ],
+      "consumer_role": "GroupedGEMM",
+      "producer_placement": [
+       [
+        "efsdp",
+        "Shard(expert)"
+       ],
+       [
+        "ep",
+        "Shard(expert)"
+       ]
+      ],
+      "producer_role": "OptimizerUpdate",
+      "tensor_signature": [
+       [
+        [
+         "expert",
+         "E"
+        ],
+        [
+         "input_feature",
+         "D"
+        ],
+        [
+         "output_feature",
+         "F"
+        ]
+       ],
+       "f16",
+       "param"
+      ],
+      "transition": "AllGather"
+     },
+     "proposed": "2*L_moe",
+     "review": false,
+     "origins": [
+      {
+       "family": "moe_framework",
+       "index": 28,
+       "term": "2*L_moe",
+       "provenance": [
+        "torchtitan/models/deepseek_v3/__init__.py::_debugmodel",
+        "torchtitan/models/common/moe.py::GroupedExperts",
+        "torchtitan/models/common/moe_sharding.py",
+        "preregistration §1.3 and §1.6.4.A",
+        "torchtitan/models/common/moe_sharding.py",
+        "torchtitan/distributed/fsdp.py::apply_fsdp_to_decoder"
+       ]
+      }
+     ]
+    },
+    {
+     "template": {
+      "communication_group": "efsdp",
+      "consumer_placement": [
+       [
+        "efsdp",
+        "Replicate"
+       ],
+       [
+        "ep",
+        "Shard(expert)"
+       ]
+      ],
+      "consumer_role": "GroupedGEMM",
+      "producer_placement": [
+       [
+        "efsdp",
+        "Shard(expert)"
+       ],
+       [
+        "ep",
+        "Shard(expert)"
+       ]
+      ],
+      "producer_role": "OptimizerUpdate",
+      "tensor_signature": [
+       [
+        [
+         "expert",
+         "E"
+        ],
+        [
+         "input_feature",
+         "F"
+        ],
+        [
+         "output_feature",
+         "D"
+        ]
+       ],
+       "f16",
+       "param"
+      ],
+      "transition": "AllGather"
+     },
+     "proposed": "L_moe",
+     "review": false,
+     "origins": [
+      {
+       "family": "moe_framework",
+       "index": 30,
+       "term": "L_moe",
+       "provenance": [
+        "torchtitan/models/deepseek_v3/__init__.py::_debugmodel",
+        "torchtitan/models/common/moe.py::GroupedExperts",
+        "torchtitan/models/common/moe_sharding.py",
+        "preregistration §1.3 and §1.6.4.A",
+        "torchtitan/models/common/moe_sharding.py",
+        "torchtitan/distributed/fsdp.py::apply_fsdp_to_decoder"
+       ]
+      }
+     ]
+    },
+    {
+     "template": {
+      "communication_group": "efsdp",
+      "consumer_placement": [
+       [
+        "efsdp",
+        "Shard(expert)"
+       ],
+       [
+        "ep",
+        "Shard(expert)"
+       ]
+      ],
+      "consumer_role": "OptimizerUpdate",
+      "producer_placement": [
+       [
+        "efsdp",
+        "Partial(Sum)"
+       ],
+       [
+        "ep",
+        "Shard(expert)"
+       ]
+      ],
+      "producer_role": "GroupedGEMM",
+      "tensor_signature": [
+       [
+        [
+         "expert",
+         "E"
+        ],
+        [
+         "input_feature",
+         "D"
+        ],
+        [
+         "output_feature",
+         "F"
+        ]
+       ],
+       "f32",
+       "grad"
+      ],
+      "transition": "ReduceScatter"
+     },
+     "proposed": "2*L_moe",
+     "review": false,
+     "origins": [
+      {
+       "family": "moe_framework",
+       "index": 29,
+       "term": "2*L_moe",
+       "provenance": [
+        "torchtitan/models/deepseek_v3/__init__.py::_debugmodel",
+        "torchtitan/models/common/moe.py::GroupedExperts",
+        "torchtitan/models/common/moe_sharding.py",
+        "preregistration §1.3 and §1.6.4.A",
+        "torchtitan/models/common/moe_sharding.py",
+        "torchtitan/distributed/fsdp.py::apply_fsdp_to_decoder"
+       ]
+      }
+     ]
+    },
+    {
+     "template": {
+      "communication_group": "efsdp",
+      "consumer_placement": [
+       [
+        "efsdp",
+        "Shard(expert)"
+       ],
+       [
+        "ep",
+        "Shard(expert)"
+       ]
+      ],
+      "consumer_role": "OptimizerUpdate",
+      "producer_placement": [
+       [
+        "efsdp",
+        "Partial(Sum)"
+       ],
+       [
+        "ep",
+        "Shard(expert)"
+       ]
+      ],
+      "producer_role": "GroupedGEMM",
+      "tensor_signature": [
+       [
+        [
+         "expert",
+         "E"
+        ],
+        [
+         "input_feature",
+         "F"
+        ],
+        [
+         "output_feature",
+         "D"
+        ]
+       ],
+       "f32",
+       "grad"
+      ],
+      "transition": "ReduceScatter"
+     },
+     "proposed": "L_moe",
+     "review": false,
+     "origins": [
+      {
+       "family": "moe_framework",
+       "index": 31,
+       "term": "L_moe",
+       "provenance": [
+        "torchtitan/models/deepseek_v3/__init__.py::_debugmodel",
+        "torchtitan/models/common/moe.py::GroupedExperts",
+        "torchtitan/models/common/moe_sharding.py",
+        "preregistration §1.3 and §1.6.4.A",
+        "torchtitan/models/common/moe_sharding.py",
+        "torchtitan/distributed/fsdp.py::apply_fsdp_to_decoder"
+       ]
+      }
+     ]
+    },
+    {
+     "template": {
+      "communication_group": "ep",
+      "consumer_placement": [
+       [
+        "efsdp",
+        "Partial(Sum)"
+       ],
+       [
+        "ep",
+        "Shard(expert)"
+       ]
+      ],
+      "consumer_role": "Dispatch",
+      "producer_placement": [
+       [
+        "efsdp",
+        "Partial(Sum)"
+       ],
+       [
+        "ep",
+        "Replicate"
+       ]
+      ],
+      "producer_role": "Router",
+      "tensor_signature": [
+       [
+        [
+         "expert",
+         "E"
+        ]
+       ],
+       "i64",
+       "control_metadata"
+      ],
+      "transition": "AllToAll"
+     },
+     "proposed": "L_moe",
+     "review": false,
+     "origins": [
+      {
+       "family": "moe_dispatch",
+       "index": 0,
+       "term": "L_moe",
+       "provenance": [
+        "torchtitan/models/common/token_dispatcher.py::AllToAllTokenDispatcher",
+        "_token_count_exchange/_dispatch_token_exchange/_combine_token_exchange",
+        "preregistration §1.2 distribution ownership and §1.4 precedence"
+       ]
+      }
+     ]
+    },
+    {
+     "template": {
+      "communication_group": "ep",
+      "consumer_placement": [
+       [
+        "efsdp",
+        "Shard(routed_item)"
+       ],
+       [
+        "ep",
+        "Shard(routed_item)"
+       ]
+      ],
+      "consumer_role": "Combine",
+      "producer_placement": [
+       [
+        "efsdp",
+        "Shard(routed_item)"
+       ],
+       [
+        "ep",
+        "Shard(routed_item)"
+       ]
+      ],
+      "producer_role": "GroupedGEMM",
+      "tensor_signature": [
+       [
+        [
+         "model",
+         "D"
+        ],
+        [
+         "routed_item",
+         "B*S*K"
+        ]
+       ],
+       "f16",
+       "activation"
+      ],
+      "transition": "Combine"
+     },
+     "proposed": "L_moe",
+     "review": false,
+     "origins": [
+      {
+       "family": "moe_dispatch",
+       "index": 2,
+       "term": "L_moe",
+       "provenance": [
+        "torchtitan/models/common/token_dispatcher.py::AllToAllTokenDispatcher",
+        "_token_count_exchange/_dispatch_token_exchange/_combine_token_exchange",
+        "preregistration §1.2 distribution ownership and §1.4 precedence"
+       ]
+      }
+     ]
+    },
+    {
+     "template": {
+      "producer_role": "GroupedGEMM",
+      "producer_placement": [
+       [
+        "efsdp",
+        "Shard(routed_item)"
+       ],
+       [
+        "ep",
+        "Shard(routed_item)"
+       ]
+      ],
+      "transition": "Combine",
+      "consumer_placement": [
+       [
+        "efsdp",
+        "Shard(routed_item)"
+       ],
+       [
+        "ep",
+        "Shard(routed_item)"
+       ]
+      ],
+      "consumer_role": "Dispatch",
+      "tensor_signature": [
+       [
+        [
+         "model",
+         "D"
+        ],
+        [
+         "routed_item",
+         "B*S*K"
+        ]
+       ],
+       "f16",
+       "activation"
+      ],
+      "communication_group": "ep"
+     },
+     "proposed": "L_moe",
+     "review": true,
+     "origins": [
+      {
+       "family": "backward_and_loss",
+       "term": "L_moe",
+       "provenance": [
+        "Cotangent of an activation (§1.6.6)"
+       ]
+      }
+     ]
+    },
+    {
+     "template": {
+      "producer_role": "Combine",
+      "producer_placement": [
+       [
+        "efsdp",
+        "Shard(routed_item)"
+       ],
+       [
+        "ep",
+        "Shard(routed_item)"
+       ]
+      ],
+      "transition": "Dispatch",
+      "consumer_placement": [
+       [
+        "efsdp",
+        "Shard(routed_item)"
+       ],
+       [
+        "ep",
+        "Shard(routed_item)"
+       ]
+      ],
+      "consumer_role": "GroupedGEMM",
+      "tensor_signature": [
+       [
+        [
+         "model",
+         "D"
+        ],
+        [
+         "routed_item",
+         "B*S*K"
+        ]
+       ],
+       "f16",
+       "activation"
+      ],
+      "communication_group": "ep"
+     },
+     "proposed": "L_moe",
+     "review": true,
+     "origins": [
+      {
+       "family": "backward_and_loss",
+       "term": "L_moe",
+       "provenance": [
+        "Cotangent of an activation (§1.6.6)"
+       ]
+      }
+     ]
+    },
+    {
+     "template": {
+      "communication_group": "ep",
+      "consumer_placement": [
+       [
+        "efsdp",
+        "Shard(routed_item)"
+       ],
+       [
+        "ep",
+        "Shard(routed_item)"
+       ]
+      ],
+      "consumer_role": "GroupedGEMM",
+      "producer_placement": [
+       [
+        "efsdp",
+        "Shard(routed_item)"
+       ],
+       [
+        "ep",
+        "Shard(routed_item)"
+       ]
+      ],
+      "producer_role": "Dispatch",
+      "tensor_signature": [
+       [
+        [
+         "model",
+         "D"
+        ],
+        [
+         "routed_item",
+         "B*S*K"
+        ]
+       ],
+       "f16",
+       "activation"
+      ],
+      "transition": "Dispatch"
+     },
+     "proposed": "L_moe",
+     "review": false,
+     "origins": [
+      {
+       "family": "moe_dispatch",
+       "index": 1,
+       "term": "L_moe",
+       "provenance": [
+        "torchtitan/models/common/token_dispatcher.py::AllToAllTokenDispatcher",
+        "_token_count_exchange/_dispatch_token_exchange/_combine_token_exchange",
+        "preregistration §1.2 distribution ownership and §1.4 precedence"
+       ]
+      }
+     ]
+    },
+    {
+     "template": {
+      "communication_group": "pp",
+      "consumer_placement": [
+       [
+        "dp_s",
+        "Shard(batch)"
+       ],
+       [
+        "tp",
+        "Shard(seq)"
+       ]
+      ],
+      "consumer_role": "Norm",
+      "producer_placement": [
+       [
+        "dp_s",
+        "Shard(batch)"
+       ],
+       [
+        "tp",
+        "Shard(seq)"
+       ]
+      ],
+      "producer_role": "Opaque",
+      "tensor_signature": [
+       [
+        [
+         "batch",
+         "B"
+        ],
+        [
+         "model",
+         "D"
+        ],
+        [
+         "seq",
+         "S"
+        ]
+       ],
+       "f16",
+       "activation"
+      ],
+      "transition": "SendRecv"
+     },
+     "proposed": "P-1",
+     "review": false,
+     "origins": [
+      {
+       "family": "pipeline",
+       "index": 1,
+       "term": "P-1",
+       "provenance": [
+        "candidate manifest module_fqns_per_model_part",
+        "torchtitan/distributed/pipeline_parallel.py virtual stages",
+        "transformer block residual add is non-transparent Opaque producer",
+        "preregistration §1.4 SendRecv and §1.8 Q2"
+       ]
+      }
+     ]
+    },
+    {
+     "template": {
+      "producer_role": "Norm",
+      "producer_placement": [
+       [
+        "dp_s",
+        "Shard(batch)"
+       ],
+       [
+        "tp",
+        "Shard(seq)"
+       ]
+      ],
+      "transition": "SendRecv",
+      "consumer_placement": [
+       [
+        "dp_s",
+        "Shard(batch)"
+       ],
+       [
+        "tp",
+        "Shard(seq)"
+       ]
+      ],
+      "consumer_role": "Opaque",
+      "tensor_signature": [
+       [
+        [
+         "batch",
+         "B"
+        ],
+        [
+         "model",
+         "D"
+        ],
+        [
+         "seq",
+         "S"
+        ]
+       ],
+       "f16",
+       "activation"
+      ],
+      "communication_group": "pp"
+     },
+     "proposed": "P-1",
+     "review": true,
+     "origins": [
+      {
+       "family": "backward_and_loss",
+       "term": "P-1",
+       "provenance": [
+        "Cotangent of an activation (§1.6.6)"
+       ]
+      }
+     ]
+    },
+    {
+     "template": {
+      "communication_group": "tp",
+      "consumer_placement": [
+       [
+        "dp_s",
+        "Partial(Sum)"
+       ],
+       [
+        "tp",
+        "Replicate"
+       ]
+      ],
+      "consumer_role": "OptimizerUpdate",
+      "producer_placement": [
+       [
+        "dp_s",
+        "Partial(Sum)"
+       ],
+       [
+        "tp",
+        "Partial(Sum)"
+       ]
+      ],
+      "producer_role": "Norm",
+      "tensor_signature": [
+       [
+        [
+         "model",
+         "D"
+        ]
+       ],
+       "f32",
+       "grad"
+      ],
+      "transition": "AllReduce"
+     },
+     "proposed": "2*L+1",
+     "review": true,
+     "origins": [
+      {
+       "family": "backward_and_loss",
+       "term": "2*L+1",
+       "provenance": [
+        "TP reduction in FSDPParam._get_grad_inner_tensor, before FSDP packs the gradient"
+       ]
+      }
+     ]
+    },
+    {
+     "template": {
+      "communication_group": "tp",
+      "consumer_placement": [
+       [
+        "dp_s",
+        "Partial(Sum)"
+       ],
+       [
+        "tp",
+        "Replicate"
+       ]
+      ],
+      "consumer_role": "OptimizerUpdate",
+      "producer_placement": [
+       [
+        "dp_s",
+        "Partial(Sum)"
+       ],
+       [
+        "tp",
+        "Partial(Sum)"
+       ]
+      ],
+      "producer_role": "Router",
+      "tensor_signature": [
+       [
+        [
+         "expert",
+         "E"
+        ],
+        [
+         "input_feature",
+         "D"
+        ]
+       ],
+       "f32",
+       "grad"
+      ],
+      "transition": "AllReduce"
+     },
+     "proposed": "L_moe",
+     "review": true,
+     "origins": [
+      {
+       "family": "backward_and_loss",
+       "term": "L_moe",
+       "provenance": [
+        "TP reduction in FSDPParam._get_grad_inner_tensor, before FSDP packs the gradient"
+       ]
+      }
+     ]
+    },
+    {
+     "template": {
+      "communication_group": "tp",
+      "consumer_placement": [
+       [
+        "dp_s",
+        "Partial(Sum)"
+       ],
+       [
+        "tp",
+        "Replicate"
+       ]
+      ],
+      "consumer_role": "OptimizerUpdate",
+      "producer_placement": [
+       [
+        "dp_s",
+        "Partial(Sum)"
+       ],
+       [
+        "tp",
+        "Partial(Sum)"
+       ]
+      ],
+      "producer_role": "TPReplicatedLinear",
+      "tensor_signature": [
+       [
+        [
+         "input_feature",
+         "D"
+        ],
+        [
+         "output_feature",
+         "Rkv+Qr"
+        ]
+       ],
+       "f32",
+       "grad"
+      ],
+      "transition": "AllReduce"
+     },
+     "proposed": "L",
+     "review": true,
+     "origins": [
+      {
+       "family": "backward_and_loss",
+       "term": "L",
+       "provenance": [
+        "TP reduction in FSDPParam._get_grad_inner_tensor, before FSDP packs the gradient"
+       ]
+      }
+     ]
+    },
+    {
+     "template": {
+      "communication_group": "tp",
+      "consumer_placement": [
+       [
+        "dp_s",
+        "Shard(batch)"
+       ],
+       [
+        "tp",
+        "Replicate"
+       ]
+      ],
+      "consumer_role": "Attention",
+      "producer_placement": [
+       [
+        "dp_s",
+        "Shard(batch)"
+       ],
+       [
+        "tp",
+        "Shard(seq)"
+       ]
+      ],
+      "producer_role": "Norm",
+      "tensor_signature": [
+       [
+        [
+         "batch",
+         "B"
+        ],
+        [
+         "model",
+         "D"
+        ],
+        [
+         "seq",
+         "S"
+        ]
+       ],
+       "f16",
+       "activation"
+      ],
+      "transition": "AllGather"
+     },
+     "proposed": "L",
+     "review": false,
+     "origins": [
+      {
+       "family": "moe_tp_activation",
+       "index": 1,
+       "term": "L",
+       "provenance": [
+        "torchtitan/models/deepseek_v3/sharding.py::_set_deepseek_v3_layer_sharding",
+        "torchtitan/models/common/moe_sharding.py::_shared_experts_sharding_configs",
+        "torchtitan/models/common/decoder_sharding.py reviewed sequence-parallel boundaries",
+        "preregistration §1.4 placement transitions"
+       ]
+      }
+     ],
+     "open": "fork"
+    },
+    {
+     "template": {
+      "communication_group": "tp",
+      "consumer_placement": [
+       [
+        "dp_s",
+        "Shard(batch)"
+       ],
+       [
+        "tp",
+        "Replicate"
+       ]
+      ],
+      "consumer_role": "ColLinear",
+      "producer_placement": [
+       [
+        "dp_s",
+        "Shard(batch)"
+       ],
+       [
+        "tp",
+        "Shard(seq)"
+       ]
+      ],
+      "producer_role": "Norm",
+      "tensor_signature": [
+       [
+        [
+         "batch",
+         "B"
+        ],
+        [
+         "model",
+         "D"
+        ],
+        [
+         "seq",
+         "S"
+        ]
+       ],
+       "f16",
+       "activation"
+      ],
+      "transition": "AllGather"
+     },
+     "proposed": "L",
+     "review": true,
+     "origins": [
+      {
+       "family": "moe_tp_activation",
+       "index": 3,
+       "term": "L_dense",
+       "provenance": [
+        "torchtitan/models/deepseek_v3/sharding.py::_set_deepseek_v3_layer_sharding",
+        "torchtitan/models/common/moe_sharding.py::_shared_experts_sharding_configs",
+        "torchtitan/models/common/decoder_sharding.py reviewed sequence-parallel boundaries",
+        "preregistration §1.4 placement transitions"
+       ]
+      },
+      {
+       "family": "moe_tp_activation",
+       "index": 5,
+       "term": "L_moe",
+       "provenance": [
+        "torchtitan/models/deepseek_v3/sharding.py::_set_deepseek_v3_layer_sharding",
+        "torchtitan/models/common/moe_sharding.py::_shared_experts_sharding_configs",
+        "torchtitan/models/common/decoder_sharding.py reviewed sequence-parallel boundaries",
+        "preregistration §1.4 placement transitions"
+       ]
+      }
+     ],
+     "basis": "Shared FFN input from ffn_norm, w1/w3 fork, w2 consumed by residual add"
+    },
+    {
+     "template": {
+      "producer_role": "Norm",
+      "producer_placement": [
+       [
+        "dp_s",
+        "Shard(batch)"
+       ],
+       [
+        "tp",
+        "Shard(seq)"
+       ]
+      ],
+      "transition": "AllGather",
+      "consumer_placement": [
+       [
+        "dp_s",
+        "Shard(batch)"
+       ],
+       [
+        "tp",
+        "Replicate"
+       ]
+      ],
+      "consumer_role": "Embedding",
+      "tensor_signature": [
+       [
+        [
+         "batch",
+         "B"
+        ],
+        [
+         "model",
+         "D"
+        ],
+        [
+         "seq",
+         "S"
+        ]
+       ],
+       "f16",
+       "activation"
+      ],
+      "communication_group": "tp"
+     },
+     "proposed": "1",
+     "review": true,
+     "origins": [
+      {
+       "family": "backward_and_loss",
+       "term": "1",
+       "provenance": [
+        "Cotangent of an activation (§1.6.6)"
+       ]
+      }
+     ]
+    },
+    {
+     "template": {
+      "communication_group": "tp",
+      "consumer_placement": [
+       [
+        "dp_s",
+        "Shard(batch)"
+       ],
+       [
+        "tp",
+        "Replicate"
+       ]
+      ],
+      "consumer_role": "LMHead",
+      "producer_placement": [
+       [
+        "dp_s",
+        "Shard(batch)"
+       ],
+       [
+        "tp",
+        "Shard(seq)"
+       ]
+      ],
+      "producer_role": "Norm",
+      "tensor_signature": [
+       [
+        [
+         "batch",
+         "B"
+        ],
+        [
+         "model",
+         "D"
+        ],
+        [
+         "seq",
+         "S"
+        ]
+       ],
+       "f16",
+       "activation"
+      ],
+      "transition": "AllGather"
+     },
+     "proposed": "1",
+     "review": false,
+     "origins": [
+      {
+       "family": "moe_tp_activation",
+       "index": 7,
+       "term": "1",
+       "provenance": [
+        "torchtitan/models/deepseek_v3/sharding.py::_set_deepseek_v3_layer_sharding",
+        "torchtitan/models/common/moe_sharding.py::_shared_experts_sharding_configs",
+        "torchtitan/models/common/decoder_sharding.py reviewed sequence-parallel boundaries",
+        "preregistration §1.4 placement transitions"
+       ]
+      }
+     ]
+    },
+    {
+     "template": {
+      "producer_role": "ColLinear",
+      "producer_placement": [
+       [
+        "dp_s",
+        "Shard(batch)"
+       ],
+       [
+        "tp",
+        "Partial(Sum)"
+       ]
+      ],
+      "transition": "AllReduce",
+      "consumer_placement": [
+       [
+        "dp_s",
+        "Shard(batch)"
+       ],
+       [
+        "tp",
+        "Replicate"
+       ]
+      ],
+      "consumer_role": "Norm",
+      "communication_group": "tp",
+      "tensor_signature": [
+       [
+        [
+         "batch",
+         "B"
+        ],
+        [
+         "kv_latent",
+         "Rkv"
+        ],
+        [
+         "seq",
+         "S"
+        ]
+       ],
+       "f16",
+       "activation"
+      ]
+     },
+     "proposed": "L",
+     "review": true,
+     "origins": [
+      {
+       "family": "backward_and_loss",
+       "term": "L",
+       "provenance": [
+        "Cotangent of the wkv_b input, made Replicate by the kv_norm backward. Seen under NCCL; the CPU kernel reduces the kv_norm gradient instead"
+       ]
+      }
+     ]
+    },
+    {
+     "template": {
+      "producer_role": "Opaque",
+      "producer_placement": [
+       [
+        "dp_s",
+        "Shard(batch)"
+       ],
+       [
+        "tp",
+        "Shard(seq)"
+       ]
+      ],
+      "transition": "AllGather",
+      "consumer_placement": [
+       [
+        "dp_s",
+        "Shard(batch)"
+       ],
+       [
+        "tp",
+        "Replicate"
+       ]
+      ],
+      "consumer_role": "RowLinear",
+      "tensor_signature": [
+       [
+        [
+         "batch",
+         "B"
+        ],
+        [
+         "model",
+         "D"
+        ],
+        [
+         "seq",
+         "S"
+        ]
+       ],
+       "f16",
+       "activation"
+      ],
+      "communication_group": "tp"
+     },
+     "proposed": "2*L",
+     "review": true,
+     "origins": [
+      {
+       "family": "backward_and_loss",
+       "term": "2*L",
+       "provenance": [
+        "Cotangent of an activation (§1.6.6)"
+       ]
+      }
+     ]
+    },
+    {
+     "template": {
+      "producer_role": "Attention",
+      "producer_placement": [
+       [
+        "dp_s",
+        "Shard(batch)"
+       ],
+       [
+        "tp",
+        "Partial(Sum)"
+       ]
+      ],
+      "transition": "ReduceScatter",
+      "consumer_placement": [
+       [
+        "dp_s",
+        "Shard(batch)"
+       ],
+       [
+        "tp",
+        "Shard(seq)"
+       ]
+      ],
+      "consumer_role": "Norm",
+      "tensor_signature": [
+       [
+        [
+         "batch",
+         "B"
+        ],
+        [
+         "model",
+         "D"
+        ],
+        [
+         "seq",
+         "S"
+        ]
+       ],
+       "f16",
+       "activation"
+      ],
+      "communication_group": "tp"
+     },
+     "proposed": "L",
+     "review": true,
+     "origins": [
+      {
+       "family": "backward_and_loss",
+       "term": "L",
+       "provenance": [
+        "Cotangent of an activation (§1.6.6)"
+       ]
+      }
+     ],
+     "open": "fork"
+    },
+    {
+     "template": {
+      "producer_role": "ColLinear",
+      "producer_placement": [
+       [
+        "dp_s",
+        "Shard(batch)"
+       ],
+       [
+        "tp",
+        "Partial(Sum)"
+       ]
+      ],
+      "transition": "ReduceScatter",
+      "consumer_placement": [
+       [
+        "dp_s",
+        "Shard(batch)"
+       ],
+       [
+        "tp",
+        "Shard(seq)"
+       ]
+      ],
+      "consumer_role": "Norm",
+      "tensor_signature": [
+       [
+        [
+         "batch",
+         "B"
+        ],
+        [
+         "model",
+         "D"
+        ],
+        [
+         "seq",
+         "S"
+        ]
+       ],
+       "f16",
+       "activation"
+      ],
+      "communication_group": "tp"
+     },
+     "proposed": "L",
+     "review": true,
+     "origins": [
+      {
+       "family": "backward_and_loss",
+       "term": "L",
+       "provenance": [
+        "Cotangent of an activation (§1.6.6)"
+       ]
+      }
+     ]
+    },
+    {
+     "template": {
+      "communication_group": "tp",
+      "consumer_placement": [
+       [
+        "dp_s",
+        "Shard(batch)"
+       ],
+       [
+        "tp",
+        "Shard(seq)"
+       ]
+      ],
+      "consumer_role": "Norm",
+      "producer_placement": [
+       [
+        "dp_s",
+        "Shard(batch)"
+       ],
+       [
+        "tp",
+        "Partial(Sum)"
+       ]
+      ],
+      "producer_role": "Embedding",
+      "tensor_signature": [
+       [
+        [
+         "batch",
+         "B"
+        ],
+        [
+         "model",
+         "D"
+        ],
+        [
+         "seq",
+         "S"
+        ]
+       ],
+       "f16",
+       "activation"
+      ],
+      "transition": "ReduceScatter"
+     },
+     "proposed": "1",
+     "review": false,
+     "origins": [
+      {
+       "family": "moe_tp_activation",
+       "index": 0,
+       "term": "1",
+       "provenance": [
+        "torchtitan/models/deepseek_v3/sharding.py::_set_deepseek_v3_layer_sharding",
+        "torchtitan/models/common/moe_sharding.py::_shared_experts_sharding_configs",
+        "torchtitan/models/common/decoder_sharding.py reviewed sequence-parallel boundaries",
+        "preregistration §1.4 placement transitions"
+       ]
+      }
+     ]
+    },
+    {
+     "template": {
+      "producer_role": "LMHead",
+      "producer_placement": [
+       [
+        "dp_s",
+        "Shard(batch)"
+       ],
+       [
+        "tp",
+        "Partial(Sum)"
+       ]
+      ],
+      "transition": "ReduceScatter",
+      "consumer_placement": [
+       [
+        "dp_s",
+        "Shard(batch)"
+       ],
+       [
+        "tp",
+        "Shard(seq)"
+       ]
+      ],
+      "consumer_role": "Norm",
+      "tensor_signature": [
+       [
+        [
+         "batch",
+         "B"
+        ],
+        [
+         "model",
+         "D"
+        ],
+        [
+         "seq",
+         "S"
+        ]
+       ],
+       "f16",
+       "activation"
+      ],
+      "communication_group": "tp"
+     },
+     "proposed": "1",
+     "review": true,
+     "origins": [
+      {
+       "family": "backward_and_loss",
+       "term": "1",
+       "provenance": [
+        "Cotangent of an activation (§1.6.6)"
+       ]
+      }
+     ]
+    },
+    {
+     "template": {
+      "communication_group": "tp",
+      "consumer_placement": [
+       [
+        "dp_s",
+        "Shard(batch)"
+       ],
+       [
+        "tp",
+        "Shard(seq)"
+       ]
+      ],
+      "consumer_role": "Opaque",
+      "producer_placement": [
+       [
+        "dp_s",
+        "Shard(batch)"
+       ],
+       [
+        "tp",
+        "Partial(Sum)"
+       ]
+      ],
+      "producer_role": "RowLinear",
+      "tensor_signature": [
+       [
+        [
+         "batch",
+         "B"
+        ],
+        [
+         "model",
+         "D"
+        ],
+        [
+         "seq",
+         "S"
+        ]
+       ],
+       "f16",
+       "activation"
+      ],
+      "transition": "ReduceScatter"
+     },
+     "proposed": "2*L",
+     "review": true,
+     "origins": [
+      {
+       "family": "moe_tp_activation",
+       "index": 2,
+       "term": "L",
+       "provenance": [
+        "torchtitan/models/deepseek_v3/sharding.py::_set_deepseek_v3_layer_sharding",
+        "torchtitan/models/common/moe_sharding.py::_shared_experts_sharding_configs",
+        "torchtitan/models/common/decoder_sharding.py reviewed sequence-parallel boundaries",
+        "preregistration §1.4 placement transitions"
+       ]
+      },
+      {
+       "family": "moe_tp_activation",
+       "index": 4,
+       "term": "L_dense",
+       "provenance": [
+        "torchtitan/models/deepseek_v3/sharding.py::_set_deepseek_v3_layer_sharding",
+        "torchtitan/models/common/moe_sharding.py::_shared_experts_sharding_configs",
+        "torchtitan/models/common/decoder_sharding.py reviewed sequence-parallel boundaries",
+        "preregistration §1.4 placement transitions"
+       ]
+      },
+      {
+       "family": "moe_tp_activation",
+       "index": 6,
+       "term": "L_moe",
+       "provenance": [
+        "torchtitan/models/deepseek_v3/sharding.py::_set_deepseek_v3_layer_sharding",
+        "torchtitan/models/common/moe_sharding.py::_shared_experts_sharding_configs",
+        "torchtitan/models/common/decoder_sharding.py reviewed sequence-parallel boundaries",
+        "preregistration §1.4 placement transitions"
+       ]
+      }
+     ],
+     "basis": "Shared FFN input from ffn_norm, w1/w3 fork, w2 consumed by residual add"
+    },
+    {
+     "template": {
+      "producer_role": "Opaque",
+      "producer_placement": [
+       [
+        "dp_s",
+        "Shard(token)"
+       ],
+       [
+        "tp",
+        "Partial(Sum)"
+       ]
+      ],
+      "transition": "AllReduce",
+      "consumer_placement": [
+       [
+        "dp_s",
+        "Shard(token)"
+       ],
+       [
+        "tp",
+        "Replicate"
+       ]
+      ],
+      "consumer_role": "LossReduction",
+      "communication_group": "tp",
+      "tensor_signature": [
+       [
+        [
+         "axis_opaque",
+         "1"
+        ],
+        [
+         "token",
+         "B*S"
+        ]
+       ],
+       "f32",
+       "activation"
+      ]
+     },
+     "proposed": "1",
+     "review": true,
+     "origins": [
+      {
+       "family": "backward_and_loss",
+       "term": "1",
+       "provenance": [
+        "torchtitan/components/loss.py::_LossParallelCrossEntropy, log-probability of the label"
+       ]
+      }
+     ],
+     "open": "loss_chunks"
+    },
+    {
+     "template": {
+      "producer_role": "Opaque",
+      "producer_placement": [
+       [
+        "dp_s",
+        "Shard(token)"
+       ],
+       [
+        "tp",
+        "Partial(Max)"
+       ]
+      ],
+      "transition": "AllReduce",
+      "consumer_placement": [
+       [
+        "dp_s",
+        "Shard(token)"
+       ],
+       [
+        "tp",
+        "Replicate"
+       ]
+      ],
+      "consumer_role": "Opaque",
+      "communication_group": "tp",
+      "tensor_signature": [
+       [
+        [
+         "axis_opaque",
+         "1"
+        ],
+        [
+         "token",
+         "B*S"
+        ]
+       ],
+       "f32",
+       "activation"
+      ]
+     },
+     "proposed": "1",
+     "review": true,
+     "origins": [
+      {
+       "family": "backward_and_loss",
+       "term": "1",
+       "provenance": [
+        "torchtitan/components/loss.py::_LossParallelCrossEntropy, largest logit"
+       ]
+      }
+     ],
+     "open": "loss_chunks"
+    },
+    {
+     "template": {
+      "producer_role": "Opaque",
+      "producer_placement": [
+       [
+        "dp_s",
+        "Shard(token)"
+       ],
+       [
+        "tp",
+        "Partial(Sum)"
+       ]
+      ],
+      "transition": "AllReduce",
+      "consumer_placement": [
+       [
+        "dp_s",
+        "Shard(token)"
+       ],
+       [
+        "tp",
+        "Replicate"
+       ]
+      ],
+      "consumer_role": "Opaque",
+      "communication_group": "tp",
+      "tensor_signature": [
+       [
+        [
+         "axis_opaque",
+         "1"
+        ],
+        [
+         "token",
+         "B*S"
+        ]
+       ],
+       "f32",
+       "activation"
+      ]
+     },
+     "proposed": "1",
+     "review": true,
+     "origins": [
+      {
+       "family": "backward_and_loss",
+       "term": "1",
+       "provenance": [
+        "torchtitan/components/loss.py::_LossParallelCrossEntropy, softmax denominator"
+       ]
+      }
+     ],
+     "open": "loss_chunks"
+    }
+   ],
+   "count": 54,
+   "provisional_e6": {
+    "E6a": [
+     0,
+     54,
+     false
+    ],
+    "E6b": [
+     2,
+     54,
+     false
+    ],
+    "E6c": [
+     9,
+     108,
+     false
+    ],
+    "E6d": [
+     3,
+     119,
+     false
+    ],
+    "invalid_shard": 0
+   },
+   "transitions": {
+    "AllGather": 20,
+    "AllReduce": 7,
+    "AllToAll": 1,
+    "Combine": 2,
+    "Dispatch": 2,
+    "ReduceScatter": 20,
+    "SendRecv": 2
+   },
+   "fingerprint": "db509503d47d2e96732cc16b72e1829f48088ff41cd7e1154d51bfca278db619"
+  }
+ }
+}

@@ -127,7 +127,12 @@ template and its multiplicity is `2·L`, leaving 39 `PE_moe` templates.
 `scripts/e0_native_reconcile.py <trace-folder> <map.json> [output.json]` checks
 the corrected map against a native `PE_moe` trace; its result is
 `e0-nccl-pe-moe-trace-evidence.json`. The `PE_dense` assignments still await
-their own native trace. The map's `in_v14` field still means "listed by v14 before the E0
+their own native trace. `scripts/e0_complete_map.py <map.json> <output.json>`
+adds the backward and loss communications and writes the complete candidate
+(`e0-fingerprint-candidate.json`, 37 and 54 templates), and
+`scripts/e0_template_reconcile.py <trace-folder> <complete-map.json>` compares
+every call of a schema 3 trace with it. Three open decisions are recorded in the
+map and in `docs/E0-pendientes.md`. The map's `in_v14` field still means "listed by v14 before the E0
 amendments", so archived maps remain reproducible byte for byte.
 Both storage catalogs now emit and validate the complete §1.6 tensor signature
 for each logical parameter family: canonical semantic axes and expressions,

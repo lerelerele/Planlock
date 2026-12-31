@@ -26,7 +26,7 @@ El 31 de diciembre de 2026 se ejecutó un paso en ocho GPU con NCCL 2.32.3 y PyT
 
 **Coincide con el mapa.** El orden de las comunicaciones del avance en TP y EP, el envío de activaciones entre etapas y el tamaño exacto de todos los bloques de parámetros y gradientes de FSDP. `2·L + 1` se observa además de forma directa en la reducción TP de los gradientes de las normalizaciones.
 
-**Falta en el mapa.** El paso real contiene comunicaciones que ninguna plantilla de `PE_moe` recoge:
+**Faltaba en el mapa archivado.** El paso real contiene comunicaciones que ninguna de sus plantillas de `PE_moe` recoge (ya añadidas, ver la sección siguiente):
 
 | Grupo | Comunicación | Sitios lógicos |
 |---|---|---|
@@ -37,11 +37,42 @@ El 31 de diciembre de 2026 se ejecutó un paso en ocho GPU con NCCL 2.32.3 y PyT
 | EP | Cotangentes de Combine y Dispatch | `L_moe` cada uno |
 | PP | Cotangente de activación hacia la etapa anterior | `P-1` |
 
-§8.3 ya cuenta los cotangentes de CP en `PE_dense`, y §1.4 cuenta como dos transferencias un intercambio bidireccional con contenidos distintos. Excluir los demás sería incoherente, de modo que las huellas actuales están incompletas y los valores provisionales de E6 no sirven como definitivos. El hueco afecta también a `PE_dense`. Queda por decidir si las llamadas auxiliares (norma global del gradiente, sesgo de expertos, recuentos y negociación del pipeline) entran en la huella; el protocolo no lo dice.
+§8.3 ya cuenta los cotangentes de CP en `PE_dense`, y §1.4 cuenta como dos transferencias un intercambio bidireccional con contenidos distintos. Excluir los demás sería incoherente, de modo que las huellas archivadas estaban incompletas. El hueco afectaba también a `PE_dense`.
 
 **Límites.** La traza no guarda nombres de módulo ni distribuciones, así que no confirma por sí sola los siete campos. FSDP agrupa parámetros y sus plantillas se confirman en conjunto por tamaño. La traza declara haberse generado con el commit `36da536a2c86` de Planlock, que no está en el repositorio remoto; hay que publicarlo para que la ejecución sea reproducible.
 
-Antes de alquilar las 32 GPU de `PE_dense` hay que completar el mapa y ampliar el trazador para que guarde módulo y distribuciones.
+## Mapa completo
+
+`scripts/e0_complete_map.py` parte del mapa archivado, que no cambia, y genera `e0-fingerprint-candidate.json`: 37 plantillas en `PE_dense` y 54 en `PE_moe`. Añade los cotangentes de activación, las reducciones TP de gradientes y los tres AllReduce de la pérdida. Los cotangentes salen de una sola regla: se cruza la misma frontera al revés, con los roles intercambiados y `Replicate` por `Partial(Sum)`. Aplicada a CP, la regla devuelve la plantilla que v14 ya tenía.
+
+También corrige los `ReduceScatter` de gradiente de `PE_dense`. El extractor los daba por replicados en `dp_r` cuando el `AllReduce` siguiente sobre `dp_r` los recibe parciales.
+
+El trazador (esquema 3) guarda ahora el módulo, las distribuciones DTensor, los parámetros de cada bloque FSDP y el sentido de cada envío del pipeline. `scripts/e0_template_reconcile.py` contrasta con el mapa cada llamada del paso. Resultados en CPU con Gloo, que no son evidencia:
+
+| Ensayo | Resultado |
+|---|---|
+| `PE_dense`, 16 procesos con `dp_r=2` y `dp_s=1` | Todas las plantillas coinciden |
+| `PE_dense`, 16 procesos con `dp_r=1` y `dp_s=2` | Coincide todo salvo `dp_r`, que ahí no existe |
+| `PE_moe`, 8 procesos | Coincide todo salvo un punto de `kv_norm` |
+
+En ese punto CPU y NCCL difieren. Con NCCL se reduce el cotangente que sale de `wkv_b` hacia `kv_norm`; en CPU, el gradiente del peso de `kv_norm`. El mapa sigue a la traza NCCL. El contraste no comprueba las distribuciones sobre `dp_r`, `dp_s` y `cp` de cada plantilla, solo el grupo que comunica.
+
+E6 provisional sobre el mapa completo, por debajo de los cuatro límites:
+
+| Criterio | `PE_dense` | `PE_moe` |
+|---|---:|---:|
+| E6a, transiciones desconocidas | 0/37 | 0/54 |
+| E6b, ambos roles opacos | 2/37 | 2/54 |
+| E6c, roles opacos | 9/74 | 9/108 |
+| E6d, ejes opacos | 3/84 | 3/119 |
+
+**Decisiones abiertas.** El protocolo no las resuelve y el mapa las marca en `open_decisions`:
+
+1. **Bifurcación.** Un AllGather alimenta a la vez `wq` (ColLinear) y `wkv_a` (TPReplicatedLinear) en MLA. El mapa conserva `Attention`, que no cumple la guarda de §1.3.1. Propuesta: elegir, entre los roles conocidos, el primero por orden alfabético y dejar `Opaque` para el final. No depende del orden de ejecución y reproduce las demás elecciones ya hechas. Daría `ColLinear`; las dos plantillas afectadas se unirían a las de FFN y `PE_moe` quedaría en 52.
+2. **Trozos de la pérdida.** La pérdida se calcula en ocho trozos de secuencia. El mapa los colapsa como microbatches, pero §1.8 Q2 solo nombra microbatches. Propuesta: extender Q2.
+3. **Llamadas auxiliares.** Norma del gradiente, sesgo de expertos, recuentos, registro y negociación del pipeline quedan fuera. Propuesta: excluirlas con una regla explícita.
+
+Resueltas las tres, falta repetir `PE_moe` en 8 GPU con el trazador nuevo y ejecutar después `PE_dense` en 32. El trazador nuevo aún no se ha probado con CUDA.
 
 ## Protocolo v14
 

@@ -6,6 +6,11 @@ by ``e0_native_trace.py``. Each rank writes ``rank<N>.json`` under
 one-dimensional meshes, global members) and one record per collective call.
 The record is a logical call log. It is not traffic, timing or memory.
 
+Each record also carries what §1.1 needs beyond the call itself, when it applies:
+``module`` (innermost module that issued the call, or whose forward created the
+autograd node being differentiated), ``backward`` (that node), ``redistribution``
+(DTensor placements before and after) and ``parameters`` (what an FSDP buffer packs).
+
 Calls are intercepted at the two Python entry points every collective passes
 through: the methods of ``ProcessGroup`` and the ``_c10d_functional`` operators.
 No dispatch mode is active during a normal run, because ``torch.compile`` (used
@@ -25,7 +30,9 @@ from pathlib import Path
 import torch
 import torch.distributed as dist
 
-SCHEMA = 1
+# 1 had no module, placement or parameter context. 2 is used by traces made with an
+# unpublished revision (see docs/E0-pendientes.md), so it is not reused here.
+SCHEMA = 3
 GROUP_METHODS = (
     "allreduce", "allreduce_coalesced", "_allgather_base", "allgather", "allgather_coalesced",
     "allgather_into_tensor_coalesced", "all_gather_single", "all_gather_single_coalesced",
@@ -39,12 +46,15 @@ ALIASES = {"allreduce": "all_reduce", "allgather": "all_gather", "alltoall": "al
            "recv_anysource": "recv", "monitored_barrier": "barrier"}
 SUFFIXES = ("_coalesced", "_into_tensor", "_tensor", "_single", "_base")
 STACK_ROOTS = ("/torchtitan/", "/torch/distributed/")
-STACK_DEPTH = 6
+STACK_DEPTH = 12
 
 events = []
 checked = []
-state = dict(step=None, phase=None, dims=None, written=False)
+state = dict(step=None, phase=None, dims=None, written=False, parts=list)
 lock = threading.Lock()
+context = threading.local()
+module_names = {}
+forwards = []  # (first sequence number, last sequence number, module) on the main thread
 
 
 def kind_of(name):
@@ -89,14 +99,144 @@ def call_sites():
     return sites
 
 
+def stack_of(name):
+    if not hasattr(context, name):
+        setattr(context, name, [])
+    return getattr(context, name)
+
+
+def module_name(module):
+    if id(module) not in module_names:
+        for part in state["parts"]():
+            module_names.update((id(child), name) for name, child in part.named_modules())
+    return module_names.get(id(module))
+
+
+def track_modules():
+    """Keep the module stack, and the autograd sequence range of every forward."""
+    hooks = torch.nn.modules.module
+
+    def enter(module, args):
+        stack_of("modules").append((module_name(module), torch.autograd._get_sequence_nr()))
+
+    def leave(module, args, output):
+        name, first = stack_of("modules").pop()
+        if name is not None and threading.current_thread() is threading.main_thread():
+            forwards.append((first, torch.autograd._get_sequence_nr(), name))
+    hooks.register_module_forward_pre_hook(enter)
+    hooks.register_module_forward_hook(leave, always_call=True)
+
+
+def current_module():
+    """Module name and, during differentiation, the autograd node being evaluated."""
+    node = torch._C._current_autograd_node()
+    running = [name for name, _ in stack_of("modules") if name is not None]
+    if running:  # A forward, or a forward recomputed inside the backward.
+        return running[-1], None
+    if node is None:
+        return None, None
+    number = node._sequence_nr()
+    found = min(((last - first, name) for first, last, name in forwards if first <= number < last),
+                default=(None, None))
+    return found[1], node.name()
+
+
+def track_placements():
+    """Record DTensor specs around every redistribution, implicit ones included."""
+    import torch.distributed.tensor._api as api
+    import torch.distributed.tensor._dispatch as dispatch
+    import torch.distributed.tensor._redistribute as redistribute
+    original = redistribute.redistribute_local_tensor
+
+    def traced(local_tensor, current_spec, target_spec, **kwargs):
+        stack = stack_of("placements")
+        stack.append(dict(mesh=list(current_spec.mesh.mesh_dim_names or ()),
+                          source=[str(p) for p in current_spec.placements],
+                          target=[str(p) for p in target_spec.placements],
+                          shape=list(current_spec.shape)))
+        try:
+            return original(local_tensor, current_spec, target_spec, **kwargs)
+        finally:
+            stack.pop()
+    for namespace in (api, dispatch, redistribute):
+        namespace.redistribute_local_tensor = traced
+
+
+def track_parameters():
+    """Name the parameters that each FSDP buffer packs."""
+    from torch.distributed.fsdp._fully_shard._fsdp_param_group import FSDPParamGroup
+    import torch.distributed.fsdp._fully_shard._fsdp_param_group as group
+
+    def wrap_buffer(name):
+        original = getattr(group, name)
+
+        def traced(fsdp_params, *args, **kwargs):
+            stack = stack_of("parameters")
+            stack.append([dict(name=p._param_fqn, shape=list(p._orig_size)) for p in fsdp_params])
+            try:
+                return original(fsdp_params, *args, **kwargs)
+            finally:
+                stack.pop()
+        setattr(group, name, traced)
+    assert FSDPParamGroup.__module__ == group.__name__
+    wrap_buffer("foreach_all_gather")
+    wrap_buffer("foreach_reduce")
+    # A gradient still partial over TP is reduced here, before FSDP packs it.
+    from torch.distributed.fsdp._fully_shard._fsdp_param import FSDPParam
+    inner = FSDPParam._get_grad_inner_tensor
+
+    def traced_inner(self, *args, **kwargs):
+        stack = stack_of("parameters")
+        stack.append([dict(name=self._param_fqn, shape=list(self._orig_size))])
+        try:
+            return inner(self, *args, **kwargs)
+        finally:
+            stack.pop()
+    FSDPParam._get_grad_inner_tensor = traced_inner
+
+
+def track_edges():
+    """Tag every pipeline tensor with its direction and virtual stage."""
+    from torch.distributed.pipelining.stage import _PipelineStageBase
+
+    def wrap_ops(name, direction, end):
+        original = getattr(_PipelineStageBase, name)
+
+        def traced(self, *args, **kwargs):
+            operations = original(self, *args, **kwargs)
+            for operation in operations:
+                operation.tensor._planlock_edge = dict(direction=direction, end=end,
+                                                       stage=self.stage_index)
+            return operations
+        setattr(_PipelineStageBase, name, traced)
+    for direction, short in (("activation", "fwd"), ("cotangent", "bwd")):
+        for end in ("send", "recv"):
+            wrap_ops(f"get_{short}_{end}_ops", direction, end)
+
+
+def call_context():
+    module, node = current_module()
+    row = dict(module=module, backward=node)
+    for key, name in (("redistribution", "placements"), ("parameters", "parameters")):
+        if stack_of(name):
+            row[key] = stack_of(name)[-1]
+    return row
+
+
 def record(api, name, group_name, args):
     payload = payload_of(args)
+    names = [value for value in args if isinstance(value, str)]
     row = dict(op=kind_of(name), api=api, call=name, group_name=group_name,
                step=state["step"], phase=state["phase"],
                shapes=[list(t.shape) for t in payload],
                dtypes=[str(t.dtype).removeprefix("torch.") for t in payload],
                tensor_bytes=sum(t.numel() * t.element_size() for t in payload),
-               sites=call_sites())
+               sites=call_sites(), **call_context())
+    if api == "functional" and len(names) > 1:
+        row["reduction"] = names[0]
+    edge = getattr(payload[0], "_planlock_edge", None) if payload else None
+    if edge:
+        row["edge"] = edge
     with lock:
         row["index"] = len(events)
         events.append(row)
@@ -218,6 +358,16 @@ def install():
     from torchtitan.trainer import Trainer
     patch_groups()
     patch_functional()
+    track_modules()
+    track_placements()
+    track_parameters()
+    track_edges()
+    step = Trainer.train_step
+
+    def train_step(self, *args, **kwargs):
+        state["parts"] = lambda: self.model_parts
+        return step(self, *args, **kwargs)
+    Trainer.train_step = train_step
     build = ParallelDims.build_mesh
 
     def build_mesh(self, *args, **kwargs):

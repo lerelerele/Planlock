@@ -1192,6 +1192,9 @@ cobertura_posible    = 1 − FUERA_DE_PE / 30
    gradiente de las normalizaciones de bloque y de la normalización final
    colapsan con `2·L + 1`. Tras el colapso, el mapa candidato tiene 28
    plantillas en `PE_dense` (34 filas de familia) y 39 en `PE_moe` (44 filas).
+   La traza nativa mostró que ese mapa omitía cotangentes, reducciones TP de
+   gradientes y la pérdida. El candidato completo, con 37 y 54 plantillas y sus
+   decisiones abiertas, es `e0-fingerprint-candidate.json`.
 
    El cruce `framework_template_coverage_audit` exige que cada evento simbólico
    FSDP, HSDP y pipeline tenga al menos una expansión de siete campos con el
