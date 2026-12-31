@@ -118,11 +118,16 @@ sum rule: a template that collapses several occurrences carries the sum of
 their multiplicities, written in one canonical form that depends only on the
 total. `scripts/e0_map.py::canonical_sum` implements it and reproduces every
 expression calibrated so far, including `2·L + 1` for the `D`-wide
-normalization weights (five templates across both PEs) and `2·L - L_moe` for
-the `PE_moe` TP reduce-scatter of the attention and dense-FFN output
-projections. The supporting calibration for those two is CPU-only
-(`docs/E010/RUTAS.md`), so their assignment is conditional on the native trace
-below. The map's `in_v14` field still means "listed by v14 before the E0
+normalization weights (five templates across both PEs). The archived map also
+lists `2·L - L_moe` for the `PE_moe` TP reduce-scatter of the attention and
+dense-FFN output projections; it only arises because that map uses the module
+names `MoE` and `SharedExperts` as roles, which §1.3 does not define. With the
+role correction of `docs/E010/INICIO-03.md` the shared experts join the same
+template and its multiplicity is `2·L`, leaving 39 `PE_moe` templates.
+`scripts/e0_native_reconcile.py <trace-folder> <map.json> [output.json]` checks
+the corrected map against a native `PE_moe` trace; its result is
+`e0-nccl-pe-moe-trace-evidence.json`. The `PE_dense` assignments still await
+their own native trace. The map's `in_v14` field still means "listed by v14 before the E0
 amendments", so archived maps remain reproducible byte for byte.
 Both storage catalogs now emit and validate the complete §1.6 tensor signature
 for each logical parameter family: canonical semantic axes and expressions,

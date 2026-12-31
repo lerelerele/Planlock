@@ -615,6 +615,13 @@ algebraicamente equivalente (por ejemplo `L + (L - L_moe)` o
 
 - `2·L`: en el PE dense, `w1` y `w3` del `FeedForward` SwiGLU tienen la misma
   plantilla estructural en cada capa (ambos son `ColLinear` de `D` a `F`).
+  También, en ambos PEs, el `ReduceScatter` de activación `RowLinear → Opaque`
+  sobre `tp`: la proyección de salida de la atención y la de la rama FFN de
+  cada bloque. En el `PE_moe` esa rama es la FFN dense (`L - L_moe`) o la de
+  expertos compartidos (`L_moe`), y el total es `2·L`. `MoE` y
+  `SharedExperts` son nombres de módulos, no roles de §1.3: los expertos
+  compartidos se clasifican por sus lineales y la suma que los consume es
+  `Opaque`.
 - `2·L_moe`: `w1/w3` de los expertos compartidos y enrutados; en cada capa
   MoE ambas matrices tienen la misma plantilla dentro de su familia densa o
   dispersa, respectivamente.
@@ -629,21 +636,13 @@ algebraicamente equivalente (por ejemplo `L + (L - L_moe)` o
   modelo de depuración con `L = 6`, en un proceso CPU con pesos FP32 y
   atención SDPA. Las seis normalizaciones de anchura `Rkv` del `PE_moe` tienen
   otra firma y no entran en esta clave.
-- `2·L - L_moe`: en el `PE_moe`, el `ReduceScatter` de activación
-  `RowLinear → Opaque` sobre `tp`, que reúne la proyección de salida de la
-  atención de cada bloque (`L`) y la de la rama FFN dense de los bloques sin
-  MoE (`L - L_moe`). La calibración reprodujo por separado las siete
-  proyecciones del modelo de depuración (`L = 6`, `L_moe = 5`) y registró un
-  `ReduceScatter` por proyección y proceso. Esa reproducción aisló cada
-  proyección con dos procesos CPU y Gloo e impuso la partición de entrada; no
-  es la ejecución nativa.
 
 La regla fija cómo se escribe una suma, no qué ocurrencias colapsan: eso lo
-decide la igualdad de los siete campos. La asignación de `2·L + 1` y
-`2·L - L_moe` a las plantillas citadas sigue sujeta a la conciliación con la
-ejecución nativa de §8.3.3; si la traza nativa muestra otros consumidores u
-otras distribuciones, las huellas de referencia se corrigen antes de cerrar
-E0.
+decide la igualdad de los siete campos. Una traza nativa NCCL del `PE_moe`
+(2026-12-31, ocho GPU) es compatible con `2·L` y `2·L + 1` en esas plantillas
+(`e0-nccl-pe-moe-trace-evidence.json`). Las plantillas del `PE_dense` siguen
+pendientes de su propia traza; si esta muestra otra cosa, las huellas de
+referencia se corrigen antes de cerrar E0.
 
 **Consecuencia para el estudio.** Un PR que cambie el número de ocurrencias de
 una plantilla ya no cae en `HUELLA_NO_DERIVABLE` por falta de término: produce
@@ -1186,13 +1185,13 @@ cobertura_posible    = 1 − FUERA_DE_PE / 30
    expertos enrutados conservan el shard de secuencia con EP y no introducen
    otra colectiva TP.
 
-   Son ocho filas de familia y siete claves de huella: la salida MLA (`L`) y la
-   salida del FFN dense (`L_dense = L - L_moe`) tienen los siete campos
-   idénticos y colapsan en una plantilla con multiplicidad `2·L - L_moe`
-   (§1.7). Por la misma regla, las filas de parámetro y gradiente de las
-   normalizaciones de bloque y de la normalización final colapsan con
-   `2·L + 1`. Tras el colapso, el mapa candidato tiene 28 plantillas en
-   `PE_dense` (34 filas de familia) y 41 en `PE_moe` (44 filas).
+   Son ocho filas de familia y cinco claves de huella: las salidas de MLA, FFN
+   dense y expertos compartidos colapsan en `RowLinear → Opaque` con
+   multiplicidad `2·L`, y las entradas de FFN dense y expertos compartidos en
+   `Norm → ColLinear` con multiplicidad `L` (§1.7). Las filas de parámetro y
+   gradiente de las normalizaciones de bloque y de la normalización final
+   colapsan con `2·L + 1`. Tras el colapso, el mapa candidato tiene 28
+   plantillas en `PE_dense` (34 filas de familia) y 39 en `PE_moe` (44 filas).
 
    El cruce `framework_template_coverage_audit` exige que cada evento simbólico
    FSDP, HSDP y pipeline tenga al menos una expansión de siete campos con el

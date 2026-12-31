@@ -1,0 +1,181 @@
+{
+  "status": "NATIVE_TRACE_RECONCILED_WITH_GAPS",
+  "pe": "PE_moe",
+  "e0_closed": false,
+  "e6_computed": false,
+  "reference_sha": "9a711521ac2973fe230a3f38efc6aedfc7d1f9c6",
+  "manifest_sha256": "5fab96c2a14b9858179082ca7f5a26ebe6bc051f08da4c1d7d98d24fee357af2",
+  "trace_tool_sha": "36da536a2c86296c6354866208d968bfe626fcf0",
+  "run_id": "c924e671d828414ab738c18f6044fb83",
+  "rank_files_sha256": {
+    "rank0.json": "b23bac13c7486c4bee8b67d36a1e3c45cec159766c0307dd13216965c573ced1",
+    "rank1.json": "9950a93314a1d650df5ca687d65f912b48476b73ec3e2b3334d970bd7fc403df",
+    "rank2.json": "e9029d85f032e084cc43c615e2fc5c5f71bbf4f2281c505f8a0ed951719bcabe",
+    "rank3.json": "89e1b3318c78ad2d96c4d81f9c6543fc9b51b6eca642fd6d6110fe56c3ebb452",
+    "rank4.json": "a72d9e4cf220b75161fd277e43963ce46234868f24da1f18cf4fd33fe1c1b457",
+    "rank5.json": "99817d60e635e6e152eeec877f15a45a887cbf73e1be258e174edf67d9e2217e",
+    "rank6.json": "5b73027cd52c3926304716ee191fbb4fe3190c23525c1369bffd033e6d24a629",
+    "rank7.json": "42c3d1f686c309a32b0e769e875cdc47328daf03f530be982999dc9a015751b8"
+  },
+  "torch": "2.16.0+cu132",
+  "nccl": [
+    2,
+    32,
+    3
+  ],
+  "gpus": {
+    "NVIDIA GeForce RTX 5080": 8
+  },
+  "templates": 39,
+  "map_fingerprint": "7850ae4acb039248f6db8a6a76bdcc96ccf193e5e3a9bfe305e049dce2470a11",
+  "predicted_buffers": {
+    "dense layer": 2245632,
+    "moe layer": 2051072,
+    "head and final norm": 262400,
+    "embedding": 262144,
+    "experts": 786432
+  },
+  "ranks": {
+    "0": {
+      "forward_passes": 9,
+      "backward_passes": 8,
+      "calls": 541
+    },
+    "1": {
+      "forward_passes": 9,
+      "backward_passes": 8,
+      "calls": 541
+    },
+    "2": {
+      "forward_passes": 9,
+      "backward_passes": 8,
+      "calls": 541
+    },
+    "3": {
+      "forward_passes": 9,
+      "backward_passes": 8,
+      "calls": 541
+    },
+    "4": {
+      "forward_passes": 9,
+      "backward_passes": 9,
+      "calls": 906
+    },
+    "5": {
+      "forward_passes": 9,
+      "backward_passes": 9,
+      "calls": 906
+    },
+    "6": {
+      "forward_passes": 9,
+      "backward_passes": 9,
+      "calls": 906
+    },
+    "7": {
+      "forward_passes": 9,
+      "backward_passes": 9,
+      "calls": 906
+    }
+  },
+  "calls_in_step": 5788,
+  "families": {
+    "aux:barrier": 8,
+    "aux:expert bias": 28,
+    "aux:gradient norm": 40,
+    "aux:pipeline handshake": 64,
+    "aux:token count and logging": 32,
+    "cotangent:all_gather": 440,
+    "cotangent:all_reduce": 204,
+    "cotangent:all_to_all": 344,
+    "cotangent:reduce_scatter": 444,
+    "efsdp:all_gather": 40,
+    "efsdp:reduce_scatter": 20,
+    "forward": 2808,
+    "fsdp:all_gather": 132,
+    "fsdp:reduce_scatter": 68,
+    "loss": 864,
+    "pp:tensor": 128,
+    "tp gradient:256": 80,
+    "tp gradient:576x256": 24,
+    "tp gradient:8x256": 20
+  },
+  "calls_assigned_to_map": 3132,
+  "uncovered": [
+    {
+      "group": "tp",
+      "transition": "ReduceScatter",
+      "what": "activation cotangents of the forward all-gathers",
+      "multiplicity": "13 sites: L+L+1",
+      "family": "cotangent:reduce_scatter"
+    },
+    {
+      "group": "tp",
+      "transition": "AllGather",
+      "what": "activation cotangents of the forward reduce-scatters",
+      "multiplicity": "13 sites: 2*L+1",
+      "family": "cotangent:all_gather"
+    },
+    {
+      "group": "tp",
+      "transition": "AllReduce",
+      "what": "activation cotangent [B,S,Rkv] entering wkv_b",
+      "multiplicity": "L",
+      "family": "cotangent:all_reduce"
+    },
+    {
+      "group": "ep",
+      "transition": "Dispatch/Combine",
+      "what": "activation cotangents of combine and dispatch",
+      "multiplicity": "L_moe each",
+      "family": "cotangent:all_to_all"
+    },
+    {
+      "group": "tp",
+      "transition": "AllReduce",
+      "what": "gradient of the D-wide norms",
+      "multiplicity": "2*L+1",
+      "family": "tp gradient:256"
+    },
+    {
+      "group": "tp",
+      "transition": "AllReduce",
+      "what": "gradient of wkv_a",
+      "multiplicity": "L",
+      "family": "tp gradient:576x256"
+    },
+    {
+      "group": "tp",
+      "transition": "AllReduce",
+      "what": "gradient of the router",
+      "multiplicity": "L_moe",
+      "family": "tp gradient:8x256"
+    },
+    {
+      "group": "tp",
+      "transition": "AllReduce",
+      "what": "vocabulary-parallel cross entropy: max, sum, sum",
+      "multiplicity": "3 sites",
+      "family": "loss"
+    },
+    {
+      "group": "pp",
+      "transition": "SendRecv",
+      "what": "activation cotangent, opposite direction",
+      "multiplicity": "P-1",
+      "family": "pp:tensor (half)"
+    }
+  ],
+  "auxiliary": [
+    "barrier",
+    "expert bias",
+    "gradient norm",
+    "pipeline handshake",
+    "token count and logging"
+  ],
+  "roles_outside_vocabulary": [],
+  "limits": [
+    "FSDP templates are confirmed jointly by buffer size, not one by one",
+    "module names and placements are not recorded in the trace",
+    "shared experts and routed experts are told apart by call order"
+  ]
+}

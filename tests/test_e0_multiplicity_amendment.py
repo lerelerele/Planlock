@@ -31,7 +31,8 @@ class SumRuleTest(unittest.TestCase):
             self.assertEqual(e0_map.canonical_sum(terms), expected, terms)
         listed = section().split("**Instancias calibradas en E0**", 1)[1]
         documented = {code(t) for t in re.findall(r"^- `([^`]+)`:", listed, flags=re.MULTILINE)}
-        self.assertEqual(documented, set(cases.values()))
+        # 2*L-L_moe is canonical but no reference template uses it (docs/E0-pendientes.md).
+        self.assertEqual(documented, set(cases.values()) - {"2*L-L_moe"})
 
     def test_form_depends_only_on_the_total(self):
         same_total = [("L", "L-L_moe"), ("2*L", "L_moe", "L-L_moe", "L-L_moe"), ("L_dense", "L")]
