@@ -416,35 +416,62 @@ This check does not require PyTorch and cannot qualify a native NCCL trace.
 
 ## Native collective trace
 
-`scripts/e0_native_trace.py` runs the unmodified trainer of the pinned
-reference checkout for one step of a frozen PE and records, per rank, every
-process group (c10d name, owning one-dimensional meshes, global members) and
-every collective call (operation, group, input shapes and dtypes, step, phase
-and the innermost TorchTitan and `torch.distributed` call sites). Calls are
-intercepted at the `ProcessGroup` methods and the `_c10d_functional`
-operators. No dispatch mode is active, because `torch.compile` does not run
-under one. The record is a logical call log, not traffic, timing or memory.
+The launcher in `scripts/e0_native_trace.py` runs the pinned TorchTitan trainer
+for one step by default. It records Python calls to instrumented process-group
+methods and functional operators. A compiler or a C++ path can bypass these
+hooks. This is a logical call log. It does not measure wire traffic, timings
+or peak memory.
 
-```sh
+Use a clean Linux checkout of the reviewed branch. Start with one node with
+eight visible NVIDIA GPUs for PE_moe. The first command checks the dependencies
+and devices, then runs a local NCCL AllReduce. Each of the eight workers must
+see 36. It does not run the trainer. The second command repeats this check
+and launches training. Use the second command alone for a single attempt.
+
+~~~sh
+PE=PE_moe PREFLIGHT_ONLY=1 bash scripts/e0_native_trace_bootstrap.sh
 PE=PE_moe bash scripts/e0_native_trace_bootstrap.sh
-PE=PE_dense NNODES=8 NODE_RANK=<k> MASTER_ADDR=<node-0-address> \
+~~~
+
+The default PyTorch requirement is `torch==2.16.0`. Use `TORCH_SPEC` and
+`TORCH_INDEX_URL` together to select another compatible CUDA build. The
+bootstrap constrains tokenizers to the 0.x API and runs pip check. It uses
+a new directory for each attempt, keeps the launch and worker logs and
+creates a tar.gz archive. Copy the file off the node before releasing it.
+Inspect logs for paths and hostnames before sharing. A preflight exit of zero
+only verifies local devices and a short local collective. Distributed
+training, FlexAttention compilation, memory use and convergence remain to
+be tested.
+
+For PE_dense the frozen configuration requires 32 GPUs. For example, on
+eight nodes with four GPUs each, set the same new RUN_ID on every node to
+prevent mixing attempts. Start with node 0. Set NODE_RANK from 0 to 7 and
+MASTER_ADDR to the private address of node 0. Local collective probes run
+independently on each node.
+
+~~~sh
+PE=PE_dense NNODES=8 NODE_RANK="$k" MASTER_ADDR="$host" RUN_ID="$job" \
   bash scripts/e0_native_trace_bootstrap.sh
-python scripts/e0_native_trace.py --audit <folder-with-all-rank-files>
-```
+~~~
 
-The bootstrap installs `torch==2.16.0` from PyPI, the release used in the
-rehearsal (the August physical validations used a 2.15 nightly); override
-`TORCH_SPEC` and `TORCH_INDEX_URL` for another CUDA build. It stops before the
-run if PyTorch cannot use the GPUs, writes each attempt to a new folder with
-the complete log, and packs that folder as `<TRACE_DIR>-node<k>.tar.gz`.
+Extract each archive separately. For multiple nodes, copy the distinct
+`run-node*.json` and `rank*.json` files from one attempt into an empty
+directory. Audit the single-node directory or the merged directory with
 
-`PE_moe` needs one node with eight GPUs. `PE_dense` needs 32 GPUs; run the
-command on every node, then copy each node's trace folder into one folder
-before auditing. The audit needs no PyTorch and writes `trace-summary.json`
-with status `NATIVE_NCCL_TRACE_COMPLETE` only when all ranks are present, the
-backend is NCCL, and every call belongs to a registered group. Its claims keep
-`seven_fields_reconciled`, `e6_computed` and `e0_closed` at `false`: the trace
-is the input for reconciling the static templates, not the reconciliation.
+~~~sh
+python scripts/e0_native_trace.py --audit /path/to/trace
+~~~
+
+The offline audit needs Python only. Schema 2 ties each node's file inventory
+to its job and checks the manifest, pinned source, device metadata, completion
+on every rank, step coverage, group membership, tensor metadata and collective
+order. It compares point-to-point payload counts within the group and permits
+unequal all-to-all splits. The stored checksums detect file changes relative to
+the launch inventory. They are not independent attestation of the machine.
+Earlier schema 1 traces lack these checks and cannot qualify. Only a native
+result with status `NATIVE_NCCL_TRACE_COMPLETE`, no problems and no unknown
+or unlabelled calls can be used for reconciliation. The status does not
+reconcile seven fields, compute E6 or close E0.
 
 `--cpu-smoke-test` rehearses the same path with CPU processes and Gloo. It
 replaces the FlexAttention kernel, makes FSDP divide locally instead of using a

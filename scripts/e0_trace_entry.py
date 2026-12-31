@@ -25,7 +25,8 @@ from pathlib import Path
 import torch
 import torch.distributed as dist
 
-SCHEMA = 1
+from e0_trace_format import SCHEMA, kind_of, write_json
+
 GROUP_METHODS = (
     "allreduce", "allreduce_coalesced", "_allgather_base", "allgather", "allgather_coalesced",
     "allgather_into_tensor_coalesced", "all_gather_single", "all_gather_single_coalesced",
@@ -35,28 +36,13 @@ GROUP_METHODS = (
     "gather_into_tensor", "gather_single", "scatter", "barrier", "monitored_barrier",
 )
 FUNCTIONAL_SKIPPED = {"wait_tensor", "_wrap_tensor_autograd"}
-ALIASES = {"allreduce": "all_reduce", "allgather": "all_gather", "alltoall": "all_to_all",
-           "recv_anysource": "recv", "monitored_barrier": "barrier"}
-SUFFIXES = ("_coalesced", "_into_tensor", "_tensor", "_single", "_base")
 STACK_ROOTS = ("/torchtitan/", "/torch/distributed/")
 STACK_DEPTH = 6
 
 events = []
 checked = []
-state = dict(step=None, phase=None, dims=None, written=False)
+state = dict(step=None, phase=None, dims=None, written=False, trained=False, completed_steps=0)
 lock = threading.Lock()
-
-
-def kind_of(name):
-    """Canonical collective for a ProcessGroup method or c10d operator name."""
-    name = name.strip("_")
-    changed = True
-    while changed:
-        changed = False
-        for suffix in SUFFIXES:
-            if name.endswith(suffix):
-                name, changed = name[:-len(suffix)], True
-    return ALIASES.get(name, name)
 
 
 def tensors_of(value):
@@ -110,7 +96,7 @@ def patch_groups():
             continue
 
         def traced(self, *args, _original=original, _method=method, **kwargs):
-            record("c10d", _method, str(self.group_name), args)
+            record("c10d", _method, str(self.group_name), args or tuple(kwargs.values()))
             return _original(self, *args, **kwargs)
         setattr(dist.ProcessGroup, method, traced)
 
@@ -123,7 +109,8 @@ class FunctionalOperator:
 
     def __call__(self, *args, **kwargs):
         names = [value for value in args if isinstance(value, str)]
-        record("functional", self._name, names[-1] if names else None, args)
+        name = kwargs.get("group_name", names[-1] if names else None)
+        record("functional", self._name, name, args or tuple(kwargs.values()))
         return self._packet(*args, **kwargs)
 
     def __getattr__(self, name):
@@ -207,7 +194,10 @@ def wrap(cls, method, phase, counts_step=False):
             state["step"] = (state["step"] or 0) + 1
         state["phase"] = phase
         try:
-            return original(self, *args, **kwargs)
+            result = original(self, *args, **kwargs)
+            if counts_step:
+                state["completed_steps"] += 1
+            return result
         finally:
             state["phase"] = "after_step" if counts_step else previous
     setattr(cls, method, traced)
@@ -226,11 +216,20 @@ def install():
     ParallelDims.build_mesh = build_mesh
     wrap(Trainer, "train_step", "step_other", counts_step=True)
     wrap(Trainer, "forward_backward_step", "forward_backward")
-    close = Trainer.close
+    train, close = Trainer.train, Trainer.close
+
+    def traced_train(self, *args, **kwargs):
+        result = train(self, *args, **kwargs)
+        state["trained"] = True
+        return result
+
+    Trainer.train = traced_train
 
     def traced_close(self, *args, **kwargs):
-        dump()
-        return close(self, *args, **kwargs)
+        try:
+            dump()
+        finally:
+            close(self, *args, **kwargs)
     Trainer.close = traced_close
 
 
@@ -245,9 +244,14 @@ def dump():
         rows = [dict(row) for row in events]
         seen = list(checked)
     unresolved = summarize(groups, rows)
+    smoke = os.environ.get("PLANLOCK_TRACE_CPU") == "1"
     report = dict(schema=SCHEMA, rank=rank, world_size=int(os.environ["WORLD_SIZE"]),
+                  run_id=os.environ["PLANLOCK_RUN_ID"], node_rank=int(os.environ["GROUP_RANK"]),
+                  local_rank=int(os.environ["LOCAL_RANK"]),
+                  device=None if smoke else torch.cuda.current_device(),
+                  trainer_completed=state["trained"], completed_steps=state["completed_steps"],
                   backend=dist.get_backend(), torch=torch.__version__,
-                  cpu_smoke_test=os.environ.get("PLANLOCK_TRACE_CPU") == "1",
+                  cpu_smoke_test=smoke,
                   steps=state["step"], groups=groups, unresolved=unresolved, events=rows)
     if os.environ.get("PLANLOCK_TRACE_CHECK") == "1":
         # DTensor issues some collectives from inside its own dispatch handler, where no
@@ -256,8 +260,9 @@ def dump():
         report["dispatch_check"] = dict(dispatch_events=len(seen), recorded_events=len(rows),
                                         ordered_subset=all(item in mine for item in seen))
     target = Path(os.environ["PLANLOCK_TRACE_DIR"]) / f"rank{rank}.json"
-    with target.open("x", encoding="utf8") as handle:
-        json.dump(report, handle, indent=1, allow_nan=False)
+    if target.exists():
+        raise FileExistsError(target)
+    write_json(target, report)
 
 
 class CpuDevice:
