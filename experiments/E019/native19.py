@@ -35,15 +35,16 @@ def query(url, path, body=None):
                      timeout=140 if body is not None else 2)
 
 
-def chat(url, question, *, emit=False):
+def chat(url, question, *, emit=False, reuse_prefix=False):
     """Time only the public answer. Discard reasoning fields and never log prompts."""
     payload = dict(messages=[dict(role="user",content=question)], stream=True, max_tokens=256,
-                   temperature=0, seed=19019, cache_prompt=False, reasoning_effort="low",
+                   temperature=0, seed=19019, cache_prompt=reuse_prefix, reasoning_effort="low",
                    stream_options={"include_usage": True})
     first = finish = None
     finished = False
     parts = []
     usage = {}
+    timings = {}
     start = time.perf_counter()
     with query(url, "v1/chat/completions", payload) as stream:
         for line in stream:
@@ -55,6 +56,7 @@ def chat(url, question, *, emit=False):
             event = json.loads(line[6:])
             require("error" not in event, "Error en la generación")
             usage = event.get("usage") or usage
+            timings = event.get("timings") or timings
             for item in event["choices"]:
                 finish = item.get("finish_reason") or finish
                 token = item.get("delta", {}).get("content")
@@ -71,7 +73,10 @@ def chat(url, question, *, emit=False):
             print("Se alcanzó el límite de 256 tokens de salida.")
     require(first and finished, "El motor no terminó una respuesta visible")
     return dict(first_visible_ms=1000*(first-start), wall_ms=wall_ms, finish=finish,
-                generated=usage.get("completion_tokens"), prompt_tokens=usage.get("prompt_tokens")), "".join(parts)
+                generated=usage.get("completion_tokens"), prompt_tokens=usage.get("prompt_tokens"),
+                cached_tokens=(usage.get("prompt_tokens_details") or {}).get("cached_tokens", timings.get("cache_n")),
+                evaluated_tokens=timings.get("prompt_n"), prompt_ms=timings.get("prompt_ms"),
+                decode_ms=timings.get("predicted_ms")), "".join(parts)
 
 
 def generate(url, index, custom=None):
@@ -137,7 +142,7 @@ def args_for(key):
 
 
 @contextlib.contextmanager
-def serve(exe, path, key, log, mode='mmap', *, monitor=None, startup_timeout=160):
+def serve(exe, path, key, log, mode='mmap', *, monitor=None, startup_timeout=160, trace_file=None):
     require(mode in ('mmap','none'), 'Modo de carga no permitido')
     with socket.socket() as sock:
         sock.bind(("127.0.0.1",0))
@@ -149,6 +154,12 @@ def serve(exe, path, key, log, mode='mmap', *, monitor=None, startup_timeout=160
     start=time.perf_counter()
     env=dict(os.environ, LLAMA_API_KEY=_LOCAL_TOKEN)
     env.pop("LLAMA_MOE_CACHE_DIRECT_IO",None)
+    env.pop("LLAMA_MOE_CACHE_TRACE",None)
+    if trace_file is not None:
+        require(not trace_file.exists(), "La traza ya existe")
+        env["LLAMA_MOE_CACHE_TRACE"]=str(trace_file.resolve())
+        # Unloading after an idle period closes the buffered trace on Windows.
+        args.extend(["--sleep-idle-seconds","5"])
     if key in ("moe_tiers","moe_fit_8g") or isinstance(key, ExpertCache):
         env["LLAMA_MOE_CACHE_DIRECT_IO"]="1"
     with log.open("xb") as f:

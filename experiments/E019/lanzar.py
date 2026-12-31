@@ -63,24 +63,32 @@ def select_experts(root, exe, tiered):
     raise ValueError("No hay memoria disponible para la configuración medida")
 
 
-def answer(url, question, *, timed=False):
+def answer(url, question, *, timed=False, reuse_prefix=False):
     if timed:
-        print("Procesando la pregunta. La primera respuesta puede tardar un minuto.", flush=True)
-    stats, _ = chat(url, question, emit=True)
+        print("Procesando la pregunta. La respuesta puede tardar más de un minuto.", flush=True)
+    stats, _ = chat(url, question, emit=True, reuse_prefix=reuse_prefix)
+    if reuse_prefix and stats['cached_tokens'] is not None:
+        print(f"Entrada reutilizada · {stats['cached_tokens']} de {stats['prompt_tokens']} tokens")
     if timed:
         print(f"Primer texto en {stats['first_visible_ms']/1000:.1f} s"
               f" · respuesta completa en {stats['wall_ms']/1000:.1f} s", flush=True)
 
 
-def launch(root, question=None, model="qwen", tiered=False):
+def launch(root, question=None, model="qwen", tiered=False, *, preferred=None, reuse_on=None):
     exe=root/"engine"/"llama-server.exe"
     require(model=="gpt20" or not tiered,"La caché de expertos solo se aplica a GPT-OSS")
     monitor = None
+    reuse = False
     if model=="gpt120":
         from gpt120 import select as select_large, PROFILES
-        name, path = select_large(root, exe)
+        name, path = select_large(root, exe, preferred=preferred)
+        reuse = name == reuse_on
         key, mode = PROFILES[name], "mmap"
         monitor = Monitor()
+        if reuse:
+            print("Reutilización del inicio común activa durante esta sesión.")
+        elif preferred and preferred != name:
+            print("El perfil solicitado no tiene margen. Se usa una alternativa validada sin reutilización.")
         print("GPT-OSS 120B · perfil", name, "· lectura de expertos bajo demanda")
     elif model=="gpt20":
         key,path,mode=select_experts(root,exe,tiered)
@@ -101,7 +109,7 @@ def launch(root, question=None, model="qwen", tiered=False):
                 print(f"Caché de expertos en GPU {cache['gpu_mib']/1024:.2f} GiB y RAM {cache['host_mib']/1024:.2f} GiB")
             print(f"Listo en {elapsed/1000:.1f} segundos. Cada pregunta es independiente. Pulsa Intro para salir.")
             if question:
-                answer(url,question,timed=monitor is not None)
+                answer(url,question,timed=monitor is not None,reuse_prefix=reuse)
             else:
                 while True:
                     try:
@@ -111,7 +119,7 @@ def launch(root, question=None, model="qwen", tiered=False):
                     if not message:
                         break
                     require(safe(resources()),"Margen insuficiente. Se cierra el motor.")
-                    answer(url,message,timed=monitor is not None)
+                    answer(url,message,timed=monitor is not None,reuse_prefix=reuse)
 
 
 if __name__=="__main__":

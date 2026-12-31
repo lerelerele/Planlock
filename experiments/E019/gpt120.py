@@ -216,7 +216,7 @@ def fits_again(name, b, before, minimum):
     return allowed(name, b) and all(b[k] >= before[k]-minimum[k]+v for k,v in margins.items())
 
 
-def select(root, exe):
+def select(root, exe, *, preferred=None):
     folder = root/"120b"
     require((folder/NAME).is_file() and (folder/"verified120.json").is_file(),
             "Falta completar la descarga y verificación de GPT-OSS 120B.")
@@ -228,7 +228,11 @@ def select(root, exe):
     samples = probe()
     require(identity(samples[0]) == report["hardware"], "Cambió el equipo o el controlador")
     b = budget(samples)
-    for name in report["order"]:
+    order = list(report["order"])
+    if preferred in order:
+        order.remove(preferred)
+        order.insert(0, preferred)
+    for name in order:
         row = report["results"][name]
         original = budget(read(folder/(name+".json"))["before"])
         if fits_again(name, b, original, row["monitor"]):

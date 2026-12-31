@@ -4,7 +4,7 @@ Este piloto ejecuta Qwen2.5 Coder 32B Q4_K_M, una copia de GPT-OSS 20B MXFP4 y G
 
 ## Inicio local
 
-Abre **Iniciar-Planlock.cmd**. La opción 1 abre Qwen con la configuración validada. La 2 usa GPT-OSS 20B y prioriza colocar todos los expertos en la GPU si hay margen. La 3 fuerza la caché de GPU, RAM y lectura del disco. La 4 abre GPT-OSS 120B con el perfil validado de menor tiempo mediano en las listas de prueba que permita la memoria libre. La 5 sale del menú. Si falla la comprobación de memoria o cambian los pesos, el controlador o el motor, revisa el aviso antes de repetir. No se cierran programas ajenos.
+Abre **Iniciar-Planlock.cmd**. La opción 1 abre Qwen con la configuración validada. La 2 usa GPT-OSS 20B y prioriza colocar todos los expertos en la GPU si hay margen. La 3 fuerza la caché de GPU, RAM y lectura del disco. La 4 abre GPT-OSS 120B con la política de chat de [E0.20](../E020/README.md) si se ha validado. La tecla M prioriza dejar RAM disponible. La tecla A conserva el selector original de E0.19, que busca el menor tiempo mediano en las listas de prueba dentro del margen de memoria libre. La 5 sale del menú. Si falla la comprobación de memoria o cambian los pesos, el controlador o el motor, revisa el aviso antes de repetir. No se cierran programas ajenos.
 
 Cada pregunta es independiente. El contexto es de 2.048 tokens y la salida está limitada a 256 tokens. Pulsa Intro con la línea vacía para salir y liberar el modelo. El servidor temporal escucha en la dirección local de bucle invertido con una clave aleatoria de sesión y sin interfaz web. El lanzador borra su registro temporal al salir normalmente. El motor queda instalado en la carpeta de datos y no requiere que esté abierta la aplicación Ollama.
 
