@@ -15,9 +15,11 @@ echo Planlock - Inferencia local
 echo 1. Qwen2.5 Coder 32B
 echo 2. GPT-OSS 20B automatico
 echo 3. GPT-OSS 20B con cache de GPU, RAM y NVMe
-echo 4. Salir
-choice /c 1234 /n /m "Elige un numero [1-4] "
-if errorlevel 4 exit /b 0
+echo 4. GPT-OSS 120B con GPU, RAM y NVMe
+echo 5. Salir
+choice /c 12345 /n /m "Elige un numero [1-5] "
+if errorlevel 5 exit /b 0
+if errorlevel 4 goto large
 if errorlevel 3 goto tiers
 if errorlevel 2 goto oss
 "%PYTHON%" "%~dp0lanzar.py" "%DATA%"
@@ -27,6 +29,9 @@ goto end
 goto end
 :tiers
 "%PYTHON%" "%~dp0lanzar.py" "%DATA%" --modelo gpt20 --memoria
+goto end
+:large
+"%PYTHON%" "%~dp0lanzar.py" "%DATA%" --modelo gpt120
 :end
 if errorlevel 1 pause
 endlocal

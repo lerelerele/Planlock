@@ -1,6 +1,7 @@
 """Temporary offline llama.cpp server. Bind to loopback only, use the installed GGUF files."""
 import argparse
 import contextlib
+from dataclasses import dataclass
 import hashlib
 import json
 import os
@@ -32,6 +33,45 @@ def query(url, path, body=None):
     raw = None if body is None else json.dumps(body).encode()
     return HTTP.open(urllib.request.Request(url+"/"+path,data=raw,headers={"Content-Type":"application/json","Authorization":"Bearer "+_LOCAL_TOKEN}),
                      timeout=140 if body is not None else 2)
+
+
+def chat(url, question, *, emit=False):
+    """Time only the public answer. Discard reasoning fields and never log prompts."""
+    payload = dict(messages=[dict(role="user",content=question)], stream=True, max_tokens=256,
+                   temperature=0, seed=19019, cache_prompt=False, reasoning_effort="low",
+                   stream_options={"include_usage": True})
+    first = finish = None
+    finished = False
+    parts = []
+    usage = {}
+    start = time.perf_counter()
+    with query(url, "v1/chat/completions", payload) as stream:
+        for line in stream:
+            if not line.startswith(b"data: "):
+                continue
+            if line.strip() == b"data: [DONE]":
+                finished = True
+                break
+            event = json.loads(line[6:])
+            require("error" not in event, "Error en la generación")
+            usage = event.get("usage") or usage
+            for item in event["choices"]:
+                finish = item.get("finish_reason") or finish
+                token = item.get("delta", {}).get("content")
+                if token:
+                    if first is None:
+                        first = time.perf_counter()
+                    parts.append(token)
+                    if emit:
+                        print(token, end="", flush=True)
+    wall_ms = 1000*(time.perf_counter()-start)
+    if emit:
+        print()
+        if finish == "length":
+            print("Se alcanzó el límite de 256 tokens de salida.")
+    require(first and finished, "El motor no terminó una respuesta visible")
+    return dict(first_visible_ms=1000*(first-start), wall_ms=wall_ms, finish=finish,
+                generated=usage.get("completion_tokens"), prompt_tokens=usage.get("prompt_tokens")), "".join(parts)
 
 
 def generate(url, index, custom=None):
@@ -69,6 +109,16 @@ def generate(url, index, custom=None):
                 ttft_ms=1000*(first-tic), wall_ms=wall), answer
 
 
+@dataclass(frozen=True)
+class ExpertCache:
+    gpu_mib: int
+    host_mib: int
+
+    def __post_init__(self):
+        require(all(type(n) is int and n > 0 for n in (self.gpu_mib, self.host_mib)),
+                "Tamaño de caché inválido")
+
+
 def args_for(key):
     if key=="auto":
         return ["--fit","on"]
@@ -77,12 +127,15 @@ def args_for(key):
     if key=="moe_auto":
         return ["--moe-cache-fit"]
     if key=="moe_tiers":
-        return ["-ngl","all","-cmoe","--moe-cache-mib","6144","--moe-cache-host-mib","2048","--fit","off"]
+        key = ExpertCache(6144, 2048)
+    if isinstance(key, ExpertCache):
+        return ["-ngl","all","-cmoe","--moe-cache-mib",str(key.gpu_mib),
+                "--moe-cache-host-mib",str(key.host_mib),"--fit","off"]
     raise ValueError("Configuración desconocida")
 
 
 @contextlib.contextmanager
-def serve(exe, path, key, log, mode='mmap'):
+def serve(exe, path, key, log, mode='mmap', *, monitor=None, startup_timeout=160):
     require(mode in ('mmap','none'), 'Modo de carga no permitido')
     with socket.socket() as sock:
         sock.bind(("127.0.0.1",0))
@@ -94,13 +147,15 @@ def serve(exe, path, key, log, mode='mmap'):
     start=time.perf_counter()
     env=dict(os.environ, LLAMA_API_KEY=_LOCAL_TOKEN)
     env.pop("LLAMA_MOE_CACHE_DIRECT_IO",None)
-    if key=="moe_tiers":
+    if key=="moe_tiers" or isinstance(key, ExpertCache):
         env["LLAMA_MOE_CACHE_DIRECT_IO"]="1"
     with log.open("xb") as f:
         proc=subprocess.Popen(args,cwd=exe.parent,stdin=subprocess.DEVNULL,stdout=f,stderr=f,
                               env=env,creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
         try:
-            while time.perf_counter()-start < 160:
+            if monitor is not None:
+                monitor.start(proc)
+            while time.perf_counter()-start < startup_timeout:
                 require(proc.poll() is None, f"El motor terminó con código {proc.returncode}. Revisar {log.name}")
                 try:
                     with query(url,"health") as response:
@@ -120,6 +175,8 @@ def serve(exe, path, key, log, mode='mmap'):
                 except subprocess.TimeoutExpired:
                     proc.kill()
                     proc.wait()
+            if monitor is not None:
+                monitor.close()
 
 
 def placement(log):

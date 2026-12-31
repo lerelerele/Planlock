@@ -1,10 +1,10 @@
 # Planlock E0.19 · Inferencia en Windows con una RTX 5080, RAM y NVMe
 
-Este piloto ejecuta Qwen2.5 Coder 32B Q4_K_M y una copia de GPT-OSS 20B MXFP4 con llama.cpp b13815 para Windows x64 y Vulkan. El selector usa las mediciones de este equipo. Es una rama de inferencia independiente del estudio de entrenamiento distribuido.
+Este piloto ejecuta Qwen2.5 Coder 32B Q4_K_M, una copia de GPT-OSS 20B MXFP4 y GPT-OSS 120B MXFP4 con llama.cpp b13815 para Windows x64 y Vulkan. El selector usa las mediciones de este equipo. Es una rama de inferencia independiente del estudio de entrenamiento distribuido.
 
 ## Inicio local
 
-Abre **Iniciar-Planlock.cmd**. La opción 1 abre Qwen con la configuración validada. La 2 usa GPT-OSS 20B y prioriza colocar todos los expertos en la GPU si hay margen. La 3 fuerza la caché de GPU, RAM y lectura del disco. Si falla la comprobación de memoria o cambian los pesos, el controlador o el motor, revisa el aviso antes de repetir. No se cierran programas ajenos.
+Abre **Iniciar-Planlock.cmd**. La opción 1 abre Qwen con la configuración validada. La 2 usa GPT-OSS 20B y prioriza colocar todos los expertos en la GPU si hay margen. La 3 fuerza la caché de GPU, RAM y lectura del disco. La 4 abre GPT-OSS 120B con el perfil validado más rápido que permita la memoria libre. La 5 sale del menú. Si falla la comprobación de memoria o cambian los pesos, el controlador o el motor, revisa el aviso antes de repetir. No se cierran programas ajenos.
 
 Cada pregunta es independiente. El contexto es de 2.048 tokens y la salida está limitada a 256 tokens. Pulsa Intro con la línea vacía para salir y liberar el modelo. El servidor temporal escucha en la dirección local de bucle invertido con una clave aleatoria de sesión y sin interfaz web. El lanzador borra su registro temporal al salir normalmente. El motor queda instalado en la carpeta de datos y no requiere que esté abierta la aplicación Ollama.
 
@@ -15,6 +15,44 @@ $D = (Resolve-Path '..\..\..\Planlock-datos\E019').Path
 python lanzar.py $D --pregunta "En Python, ¿cuánto vale sum(range(1,11))?"
 python lanzar.py $D --modelo gpt20
 python lanzar.py $D --modelo gpt20 --memoria
+python lanzar.py $D --modelo gpt120
+```
+
+## GPT-OSS 120B en la RTX 5080
+
+La variante [GGUF MXFP4 de ggml-org](https://huggingface.co/ggml-org/gpt-oss-120b-GGUF/blob/f59990363fbbb67f01bce03e5e7bf0929e3e320b/gpt-oss-120b-MXFP4.gguf) ocupa 63.387.346.208 bytes. Se guarda una única copia completa en el NVMe, fuera de Git. llama.cpp mapea el archivo, mantiene los tensores de uso común y reserva dos cachés de expertos. Cuando falta un experto en ambas cachés, lo lee del archivo. Los contenidos de las cachés cambian al generar cada respuesta.
+
+El selector comprueba tres muestras de memoria, temperatura y ocupación. Una vez iniciado el motor, el monitor examina aproximadamente cada segundo los recursos del sistema y la GPU. Si detecta presión grave o tres muestras seguidas fuera de margen, solo detiene el proceso que acaba de iniciar. El usuario puede seguir utilizando su ordenador. Las pruebas pueden perder comparabilidad si cambia la actividad de otras aplicaciones.
+
+| Perfil | Caché solicitada en GPU | Caché solicitada en RAM | VRAM libre inicial | RAM libre inicial |
+|---|---:|---:|---:|---:|
+| Equilibrado | 11 GiB | 12 GiB | 14,5 GiB | 19 GiB |
+| Automático | Según llama.cpp | Según llama.cpp | 14 GiB | 18 GiB |
+| Ligero | 9 GiB | 6 GiB | 12,5 GiB | 13 GiB |
+
+También se exige margen de memoria comprometida y se usa el consumo observado para comprobar el siguiente arranque. Las reservas se redondean a expertos completos. La configuración automática puede variar al cambiar los recursos disponibles. Si las condiciones de inicio dejan de cumplirse, Planlock intenta el siguiente perfil validado.
+
+La auditoría contrasta las cuatro continuaciones con el resultado esperado, incluido el arranque en frío. La mediana utiliza las últimas tres. Una pregunta adicional en español verifica que el chat devuelve 55 al sumar los enteros del 1 al 10. Se mide el tiempo hasta el primer texto visible, incluido el tiempo interno de razonamiento. Las demás velocidades proceden de las continuaciones de listas. Los contadores de lectura de Windows incluyen todas las lecturas del proceso entre el envío y el final de una petición. La confirmación de lectura directa se obtiene del registro del motor. El contador por sí solo no mide el tráfico físico exclusivo del NVMe.
+
+### Repetir la prueba de 120B
+
+Para una instalación nueva, usa una carpeta de datos vacía en el NVMe con al menos 65 GiB libres. No necesitas Ollama. Si ya tienes el motor verificado, omite la instalación del motor. La descarga es reanudable con el mismo comando. Cada tramo se comprueba por separado al reanudar y el archivo final se compara con el SHA-256 completo antes de publicarse. En arranques posteriores se revisan el registro, el tamaño, la fecha de modificación y la cabecera. Para volver a verificar los 63,4 GB completos, repite el comando de descarga en el mismo directorio.
+
+```powershell
+$D = Join-Path $env:TEMP 'Planlock-120B'
+python engine19.py "$D\engine"
+python fetch120.py "$D\120b" --workers 12
+python gpt120.py $D "$D\120b" equilibrado automatico ligero --wait 1200
+python lanzar.py $D --modelo gpt120
+```
+
+Para repetir la calibración, indica una carpeta de salida nueva y conserva la anterior. Al validar los resultados puedes copiar los tres registros JSON y selection.json a la carpeta 120b del modelo. Los registros de texto del motor pueden contener rutas locales. El ZIP de resultados los excluye.
+
+La comprobación de resultados ya medidos funciona en cualquier equipo con Python 3.10 o posterior. En el paquete de resultados se ejecuta desde E019.
+
+```sh
+python -m unittest test_local test_120b
+python gpt120.py ../data ../data/120b equilibrado automatico ligero --audit
 ```
 
 ## Decisión y límites
@@ -24,7 +62,7 @@ python lanzar.py $D --modelo gpt20 --memoria
 - En Qwen se congela la alternativa válida con menor mediana de tiempo de respuesta. Después se ejecuta primero esa alternativa y luego el control automático en procesos nuevos, con otras entradas. Para seleccionarla localmente exigimos igualdad de salidas, al menos un 5 % de ahorro de tiempo en ambas comparaciones, mejora en los tres pares nuevos y que la mediana del primer token no empeore más del 5 %. Una ronda de comprobación en el mismo PC no establece una mejora general.
 - En esta compilación de llama.cpp la capa de salida cuenta dentro de la opción de capas en GPU. La exploración inicial usó una estimación por bloques internos. El auditor conserva ese cálculo para reproducir los registros antiguos. La versión 2 del plan calcula por separado salida, bloques y caché KV. Contrasta los tamaños con el registro del motor. El conjunto de propuestas de una nueva ejecución puede cambiar.
 - Se contrasta el modo mmap con el modo none para el reparto elegido. El lanzador usa el segundo si deja más de 1 GiB adicional disponible sin aumentar la duración más del 5 %. Las cifras de memoria libre son muestras de Windows y del controlador al completar las solicitudes. Incluyen otros procesos y cachés. No representan un pico exacto de memoria privada.
-- En GPT-OSS se compara el ajuste automático con 6.144 MiB solicitados de caché de expertos en GPU y 2.048 MiB en RAM. Se activa la lectura directa en esta última prueba. Los tamaños efectivos los registra el motor. El modelo completo cabe en esta GPU. Forzar tres niveles comprueba la capacidad de ejecución y su coste, sin medir la velocidad de un modelo de 120B.
+- En GPT-OSS 20B se compara el ajuste automático con 6.144 MiB solicitados de caché de expertos en GPU y 2.048 MiB en RAM. Se activa la lectura directa en esta última prueba. Los tamaños efectivos los registra el motor. El modelo completo cabe en esta GPU. Forzar tres niveles comprueba la capacidad de ejecución y su coste, sin medir la velocidad de un modelo de 120B.
 - El inventario y los ensayos antiguos de Ollama se guardan aparte. Ninguna de sus cuatro configuraciones completó las mediciones con margen suficiente. No se mezclan esos tiempos con los de Vulkan. La prueba de disco emplea lectura sin búfer de Windows sobre matrices reales de expertos y rutas sintéticas. La velocidad de lectura no es una tasa de generación.
 
 ## Reproducir la auditoría sin cargar modelos

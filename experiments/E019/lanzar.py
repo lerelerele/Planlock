@@ -1,6 +1,5 @@
-"""Launch the verified Qwen plan on this PC. Single-turn local text requests, no persistent service."""
+"""Launch a verified local plan on this PC. Single-turn local text requests, no persistent service."""
 import argparse
-import json
 from pathlib import Path
 import tempfile
 from inventory19 import GIB, MIB, read, require, local_gguf, MODEL, MOE, resources
@@ -8,7 +7,8 @@ from bench19 import safe
 from placement import probe, budget
 from lowram19 import compare
 from mapping19 import native_plan, options
-from native19 import serve, config, query
+from native19 import serve, config, chat
+from monitor19 import Monitor
 from report19 import validate, identity, audit
 
 
@@ -64,38 +64,33 @@ def select_experts(root, exe, tiered):
 
 
 def answer(url, question):
-    payload=dict(messages=[dict(role="user",content=question)],stream=True,max_tokens=256,
-                 temperature=0,seed=19019,cache_prompt=False,reasoning_effort="low")
-    seen = False
-    finished = False
-    with query(url,"v1/chat/completions",payload) as stream:
-        for line in stream:
-            if not line.startswith(b"data: "):
-                continue
-            if line.strip()==b"data: [DONE]":
-                finished=True
-                break
-            part=json.loads(line[6:])
-            require("error" not in part,"Error en la generación")
-            for item in part["choices"]:
-                token=item.get("delta",{}).get("content")
-                if token:
-                    seen = True
-                    print(token,end="",flush=True)
-    print()
-    require(seen and finished,"Respuesta incompleta")
+    chat(url, question, emit=True)
 
 
 def launch(root, question=None, model="qwen", tiered=False):
     exe=root/"engine"/"llama-server.exe"
     require(model=="gpt20" or not tiered,"La caché de expertos solo se aplica a GPT-OSS")
-    if model=="gpt20":
+    monitor = None
+    if model=="gpt120":
+        from gpt120 import select as select_large, PROFILES
+        name, path = select_large(root, exe)
+        key, mode = PROFILES[name], "mmap"
+        monitor = Monitor()
+        print("GPT-OSS 120B · perfil", name, "· lectura de expertos bajo demanda")
+    elif model=="gpt20":
         key,path,mode=select_experts(root,exe,tiered)
     else:
         key,path,mode=select(root,exe)
     print("Cargando",model,"· configuración",key,"· contexto 2048 · --load-mode",mode,flush=True)
     with tempfile.TemporaryDirectory() as tmp:
-        with serve(exe,path,key,Path(tmp)/"run.log",mode) as (url,elapsed):
+        log = Path(tmp)/"run.log"
+        with serve(exe,path,key,log,mode,monitor=monitor,startup_timeout=360 if monitor else 160) as (url,elapsed):
+            if monitor:
+                from gpt120 import check_cache, observe
+                cache = observe(log)
+                check_cache(name, cache)
+                require(safe(resources()), "Sin margen para la primera pregunta")
+                print(f"Caché de expertos en GPU {cache['gpu_mib']/1024:.2f} GiB y RAM {cache['host_mib']/1024:.2f} GiB")
             print(f"Listo en {elapsed/1000:.1f} segundos. Cada pregunta es independiente. Pulsa Intro para salir.")
             if question:
                 answer(url,question)
@@ -115,7 +110,10 @@ if __name__=="__main__":
     p=argparse.ArgumentParser()
     p.add_argument("folder",type=Path)
     p.add_argument("--pregunta")
-    p.add_argument("--modelo",choices=("qwen","gpt20"),default="qwen")
+    p.add_argument("--modelo",choices=("qwen","gpt20","gpt120"),default="qwen")
     p.add_argument("--memoria",action="store_true",help="Fuerza la caché de expertos de tres niveles")
     args=p.parse_args()
-    launch(args.folder.resolve(),args.pregunta,args.modelo,args.memoria)
+    try:
+        launch(args.folder.resolve(),args.pregunta,args.modelo,args.memoria)
+    except (OSError, ValueError, RuntimeError) as exc:
+        p.exit(1, f"Planlock · {exc}\n")
