@@ -454,6 +454,66 @@ only verifies local devices and a short local collective. Distributed
 training, FlexAttention compilation, memory use and convergence remain to
 be tested.
 
+### Imagen Docker para Vast
+
+La instalación de PyTorch 2.16.0 (CUDA 13.2) y de las dependencias de
+TorchTitan puede tardar decenas de minutos con la GPU ya en facturación.
+La imagen `ghcr.io/lerelerele/planlock-e0-trace` parte de
+`vastai/pytorch:cuda-13.2.1-auto` y deja preparado el mismo entorno que
+construye `scripts/e0_native_trace_bootstrap.sh`: Python 3.12 del sistema,
+`torch==2.16.0` desde `https://pypi.org/simple` (queda `2.16.0+cu132`),
+TorchTitan en `9a711521ac2973fe230a3f38efc6aedfc7d1f9c6` y las mismas
+restricciones de tokenizers. No incluye el checkout de Planlock ni secretos.
+El lanzador reutiliza `/opt/planlock-e0` si está presente, comprueba la
+versión de torch, el commit de TorchTitan y `pip check`, y se detiene si
+algo no coincide. Sin esa imagen el bootstrap se comporta como antes.
+
+Publicar la imagen:
+
+1. En GitHub, ejecutar el workflow `e0-trace-image` (`workflow_dispatch`)
+   o esperar a un push que cambie el Dockerfile o el bootstrap.
+2. Las etiquetas publicadas son el SHA del commit y el nombre de la rama,
+   por ejemplo `ghcr.io/lerelerele/planlock-e0-trace:claude-nice-allen-k0arhm`.
+3. El paquete de GHCR nace privado. Hay que hacerlo público una vez, o
+   rellenar en la plantilla de Vast el usuario y un token de lectura del
+   registro (`-u USUARIO -p TOKEN ghcr.io`).
+
+Si el runner de GitHub se queda sin disco (la imagen base ocupa unos 32 GB
+ya descomprimida), construirla en una instancia barata de Vast, CPU o 1 GPU,
+con al menos 80 GB de disco:
+
+```text
+git clone -b <rama> https://github.com/lerelerele/Planlock.git
+cd Planlock
+docker build -t ghcr.io/lerelerele/planlock-e0-trace:<rama> docker/e0-trace
+echo "$GHCR_TOKEN" | docker login ghcr.io -u <usuario> --password-stdin
+docker push ghcr.io/lerelerele/planlock-e0-trace:<rama>
+```
+
+Plantilla de Vast:
+
+- Imagen: `ghcr.io/lerelerele/planlock-e0-trace:<etiqueta>`
+- Modo de arranque: Jupyter + SSH
+- Disco: 80 GB como mínimo
+- No añadir puertos inválidos. Un valor como `-p 72299:72299` supera 65535
+  y no es un puerto TCP. Jupyter y SSH ya publican 8080 y 22.
+
+En el nodo, clonar la rama revisada y lanzar primero la comprobación previa:
+
+```text
+git clone -b claude/nice-allen-k0arhm https://github.com/lerelerele/Planlock.git
+cd Planlock
+PE=PE_moe PREFLIGHT_ONLY=1 bash scripts/e0_native_trace_bootstrap.sh
+```
+
+Si `probe-node0.txt` muestra `sum=36`, lanzar el paso real:
+
+```text
+PE=PE_moe bash scripts/e0_native_trace_bootstrap.sh
+```
+
+Copiar el `.tar.gz` antes de liberar la máquina.
+
 For PE_dense the frozen configuration requires 32 GPUs. For example, on
 eight nodes with four GPUs each, set the same new RUN_ID on every node to
 prevent mixing attempts. Start with node 0. Set NODE_RANK from 0 to 7 and
