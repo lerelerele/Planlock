@@ -24,7 +24,7 @@ La primera tarea era registrar el grupo y sus miembros al crear los grupos de pr
 
 La multiplicidad `2*L+1` aparece como pendiente en tres plantillas de normalización del modelo denso y dos del modelo con expertos. Hay que resolver su representación antes de firmar, comprobar pesos compartidos y validar los siete campos en ambas topologías nativas. La configuración actual reúne secuencias por lote y las puntuaciones de salida se reconstruyen para la pérdida.
 
-El 31 de diciembre de 2026 se enmendó §1.7 para admitir `2·L + 1` en las cinco plantillas de normalización y `2·L - L_moe` en la proyección de salida del modelo con expertos. La enmienda es anterior a la firma y no usó cambios de la población reservada. Queda condicionada a que la traza nativa confirme los mismos consumidores y distribuciones. Siguen pendientes los pesos compartidos y los siete campos en ambas topologías nativas.
+El 31 de diciembre de 2026 se enmendó §1.7 con una regla general: la multiplicidad de una plantilla que reúne varias ocurrencias es la suma de sus términos, escrita en una forma canónica única. De ella salen `2·L + 1` en las cinco plantillas de normalización y `2·L - L_moe` en la proyección de salida del modelo con expertos. La enmienda es anterior a la firma y no usó cambios de la población reservada. La asignación de esas dos expresiones queda condicionada a que la traza nativa confirme los mismos consumidores y distribuciones. Siguen pendientes los pesos compartidos y los siete campos en ambas topologías nativas.
 
 Solo al completar las huellas de referencia se podrán calcular los cuatro límites E6 por configuración. Los cocientes de diagnóstico parciales no autorizan cerrar E0 ni etiquetar cambios reales.
 

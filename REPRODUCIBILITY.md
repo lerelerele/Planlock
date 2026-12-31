@@ -113,14 +113,17 @@ shared experts, and routed grouped-GEMM parameters. Dense and sparse mesh
 families remain distinct, and identical `w1/w3` expert templates use the
 calibrated multiplicity `2·L_moe`.
 On 2026-12-31, before signing and without reading any pull request of the
-study population, E0 amended §1.7 with two further sums of admitted terms that
-`scripts/e0_map.py` produces when families collapse into one template:
-`2·L + 1` for the `D`-wide normalization weights (five templates across both
-PEs) and `2·L - L_moe` for the `PE_moe` TP reduce-scatter of the attention and
-dense-FFN output projections. Their supporting calibration is CPU-only
-(`docs/E010/RUTAS.md`), so the amendment is conditional on the native trace
-below. `tests/test_e0_multiplicity_amendment.py` keeps the terms accepted by
-the map equal to the list in §1.7.
+study population, E0 replaced the closed list of multiplicities in §1.7 with a
+sum rule: a template that collapses several occurrences carries the sum of
+their multiplicities, written in one canonical form that depends only on the
+total. `scripts/e0_map.py::canonical_sum` implements it and reproduces every
+expression calibrated so far, including `2·L + 1` for the `D`-wide
+normalization weights (five templates across both PEs) and `2·L - L_moe` for
+the `PE_moe` TP reduce-scatter of the attention and dense-FFN output
+projections. The supporting calibration for those two is CPU-only
+(`docs/E010/RUTAS.md`), so their assignment is conditional on the native trace
+below. The map's `in_v14` field still means "listed by v14 before the E0
+amendments", so archived maps remain reproducible byte for byte.
 Both storage catalogs now emit and validate the complete §1.6 tensor signature
 for each logical parameter family: canonical semantic axes and expressions,
 the manifest-frozen dtype class, and `tensor_class=param`. The validator rejects
