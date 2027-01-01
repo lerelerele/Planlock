@@ -185,6 +185,7 @@ class CompareTests(unittest.TestCase):
         self.assertEqual(sum("ignore_eos" in b for b in server.seen), 1)
         # A reasoning stream counts as output, but its text is not an answer.
         self.assertEqual(set(row["checks"].values()), {"incorrecta"})
+        self.assertEqual(set(row["said"]), set(row["checks"]))
 
     def test_clock_and_fair_total(self):
         def event(**v):
@@ -257,6 +258,10 @@ class CompareTests(unittest.TestCase):
             ("pienso", "length", "sin terminar"),
         ):
             self.assertEqual(compare.verdict(dict(text=text, finish=finish), "1692"), want)
+        for text in ("RESULTADO: 1.692", "Resultado: 1,692", "**RESULTADO:** 47 × 36 = 1692", "RESULTADO:\n1692"):
+            self.assertEqual(compare.verdict(dict(text=text, finish="stop"), "1692"), "correcta", text)
+        for text in ("RESULTADO: 1.592", "RESULTADO: 16.92", "El resultado es 1692"):
+            self.assertEqual(compare.verdict(dict(text=text, finish="stop"), "1692"), "incorrecta", text)
 
     def test_arguments(self):
         for args in (

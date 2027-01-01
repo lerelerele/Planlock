@@ -237,9 +237,12 @@ def checks():
 
 
 def verdict(r, expected):
-    found = re.findall(r"RESULTADO\W*?\s*(-?\d+)", r["text"])
+    """Read the last number of the result line, which may separate its thousands."""
+    lines = re.findall(r"\bresultado\b[^\w\n]*[:=][^\w\n]*\n?([^\n]*\d[^\n]*)", r["text"], re.I)
+    found = re.findall(r"-?\d{1,3}(?:[.,\s]\d{3})+(?!\d)|-?\d+(?:[.,]\d+)?", lines[-1]) if lines else []
     if found:
-        return "correcta" if found[-1] == expected else "incorrecta"
+        number = re.sub(r"(?<=\d)[.,\s](?=\d{3}(?!\d))", "", found[-1])
+        return "correcta" if re.sub(r"[.,]0+$", "", number) == expected else "incorrecta"
     return "sin terminar" if r["finish"] == "length" else "incorrecta"
 
 
@@ -261,12 +264,17 @@ def run(end, rounds, log):
         }
         uses[name] = dict(rows=rows, median=median)
         log(f"  {name} · {median['decode_tps']:.1f} tok/s · primer token {median['first_ms']:.0f} ms")
-    answers = {}
+    answers, said = {}, {}
     for name, (question, expected) in checks().items():
         healthy()
-        answers[name] = verdict(end.ask(question, CHECK_TOKENS), expected)
+        r = end.ask(question, CHECK_TOKENS)
+        answers[name] = verdict(r, expected)
+        if answers[name] != "correcta":
+            said[name] = clean(" ".join(r["text"].split())[-160:], 160)
         log(f"  comprobación de {name} · {answers[name]}")
-    return dict(uses=uses, checks=answers, reduced=end.reduced)
+        if name in said:
+            log(f"    esperaba {expected} · respondió «…{said[name]}»")
+    return dict(uses=uses, checks=answers, said=said, reduced=end.reduced)
 
 
 def machine():
