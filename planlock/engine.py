@@ -351,6 +351,9 @@ METRICS = ("first_ms", "wall_ms", "prompt_tps", "decode_tps")
 def benchmark(session, options):
     """Two control answers, then every kind of use with the model already loaded."""
     control = [session.measure(i, 16)["output"] for i in range(2)]
+    # The first long input also pays for the engine's own preparation, so it is not measured.
+    for name in [n for n in options["workloads"] if n != "chat"][:1]:
+        session.workload(name, options["rounds"], options["context"], options["tokens"])
     uses = {}
     for name in options["workloads"]:
         rows = [

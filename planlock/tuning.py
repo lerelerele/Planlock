@@ -243,12 +243,8 @@ def calibrate(exe, host, model, options, log, refresh=False, metric="balanced", 
             if not wide or not fits(wide, host):
                 break
             plans.append(wide)
-            row = attempt(wide)
-            # Keep going only while it clearly helps.
-            gain = 0.02 * len(wanted_uses)
-            if not row or score(row, "balanced", profile) > score(fastest, "balanced", profile) - gain:
+            if not attempt(wide):
                 break
-            fastest = row
     require(accepted, "Ninguna prueba válida. " + (failed[-1]["reason"] if failed else ""))
     require(fingerprint(host, model, options) == key, "Los pesos han cambiado durante la prueba")
     data = dict(

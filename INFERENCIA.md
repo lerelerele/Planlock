@@ -55,7 +55,7 @@ Confirma las capas y los búferes que declara el motor. En GPT-OSS y en los Qwen
 expertos en GPU y RAM con lectura directa de disco. El tamaño de un archivo mapeado puede superar la RAM residente.
 
 El motor empieza leyendo la entrada en bloques de 128 tokens para ahorrar memoria. Con el reparto más rápido por
-capas prueba después bloques de 512, 1024 y 2048, si caben en la GPU, y para cuando dejan de mejorar. Así contesta
+capas prueba después bloques de 512, 1024 y 2048, si caben en la GPU, y se queda con el más rápido. Así contesta
 antes con textos largos. No lo hace con `--profile chat`, `--limit 1`, la caché de expertos ni solo con CPU.
 
 En los Qwen MoE la caché de GPU usa la VRAM libre, hasta el 80 % de los expertos. La de RAM intenta guardar el

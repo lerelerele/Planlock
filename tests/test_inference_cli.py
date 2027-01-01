@@ -541,9 +541,9 @@ class Offline(unittest.TestCase):
         self.assertEqual(chosen["auto"], chosen["documentos"])
         self.assertEqual(cli.winners(data["results"], "balanced")["chat"], chosen["chat"].record())
 
-    def test_reads_in_larger_batches_while_it_helps(self):
+    def test_reads_in_the_fastest_batch_that_fits(self):
         model = replace(self.model, step=4 * 300000)
-        speed = {128: 9, 512: 5, 1024: 4.99, 2048: 1}
+        speed = {128: 5, 512: 9, 1024: 1, 2048: 2}
 
         def run(host=self.host, fake=lambda e, h, m, p, o: self.sample(p, score=speed[p.batch], names=o["workloads"]), **kw):
             with (
@@ -554,7 +554,7 @@ class Offline(unittest.TestCase):
             return result, [c.args[3].batch for c in trials.call_args_list]
 
         (plan, _, _, _), tried = run()
-        self.assertEqual(tried, [128, 128, 512, 1024])
+        self.assertEqual(tried, [128, 128, 512, 1024, 2048])
         self.assertEqual(plan.batch, 1024)
         self.assertIn("bloques de 1024", plan.label)
         self.assertEqual(cli.label(plan.record()), plan.label)
@@ -575,6 +575,27 @@ class Offline(unittest.TestCase):
 
         (plan, _, data, _), tried = run(fake=different, refresh=True)
         self.assertEqual((plan.batch, tried[-1], len(data["discarded"])), (128, 512, 1))
+
+    def test_the_first_long_input_is_not_measured(self):
+        session = engine.Session(1, "dummy")
+        session.load_s, session.placement, session.log = 1, {}, None
+        session.watch = type("Watch", (), dict(low={}))()
+        metrics = dict(wall_ms=1, prompt_tps=1, decode_tps=1, output="x")
+        seen = []
+
+        def workload(name, index, context, tokens=None):
+            first = 9000 if name != "chat" and not any(n != "chat" for n in seen) else 10
+            seen.append(name)
+            return dict(metrics, first_ms=first)
+
+        with (
+            patch.object(session, "workload", side_effect=workload),
+            patch.object(session, "measure", return_value=metrics),
+        ):
+            options = dict(self.opts, workloads=list(workloads.WORKLOADS))
+            uses = engine.benchmark(session, options)["workloads"]
+        self.assertEqual({u["median"]["first_ms"] for u in uses.values()}, {10})
+        self.assertEqual(len(seen), 1 + 3 * self.opts["rounds"])
 
     def test_confirms_the_batch_in_use(self):
         plan = planner.widen(

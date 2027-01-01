@@ -247,10 +247,12 @@ def verdict(r, expected):
 
 
 def run(end, rounds, log):
-    """One discarded request, then every use and the checks. Each input starts differently."""
+    """Two discarded requests, short and long, then every use and the checks. Each input starts differently."""
     healthy()
     log("Calentando el motor…")
     end.ask(f"[{secrets.token_hex(4)}] " + compose("chat", 9, ""), 32)
+    long = compose("documentos", 9, body("documentos", 9, USES["documentos"][0]))
+    end.ask(f"[{secrets.token_hex(4)}] " + long, 8)
     uses = {}
     for name, (size, length) in USES.items():
         rows = []
