@@ -424,7 +424,25 @@ def magnitude_model(rows, target):
     return rows[0] if rows else None
 
 
-def magnitude_ready(command, target, env, settings):
+def magnitude_load(command, name, env):
+    """Ask for a model. Returns why it must wait, or None when Magnitude accepts."""
+    try:
+        code, _, err = ask(command, "models", "load", name, "--json", env=env)
+    except subprocess.TimeoutExpired:
+        return "Magnitude tarda en responder"
+    if not code:
+        return None
+    try:
+        error = json.loads(err[err.index("{") :])["error"]
+        reason, kind = str(error["message"]), error.get("code")
+    except (ValueError, KeyError, TypeError, AttributeError):
+        reason, kind = " ".join(err.split()), None
+    if kind in ("model_not_ready", "model_busy") or "still being assessed" in reason:
+        return "Magnitude aún está evaluando los modelos de este equipo"
+    raise ValueError(f"Magnitude no pudo cargarlo · {clean(reason, 500)}")
+
+
+def magnitude_ready(command, target, env, settings, log):
     """Find the model, ask for it once and wait until it is in memory."""
     code, out, err = ask(command, "models", "list", "--json", env=env)
     if code:
@@ -453,11 +471,15 @@ def magnitude_ready(command, target, env, settings):
         raise RuntimeError("Magnitude no pudo cargarlo · " + clean(str(reason), 400))
     if residency.get("_tag") != "Ready":
         if not settings.get("served"):
-            settings["served"] = row["modelId"]
-            code, _, err = ask(command, "models", "load", row["modelId"], "--json", env=env)
-            require(not code, "Magnitude no pudo cargarlo · " + tail(err, 1))
+            wait = magnitude_load(command, row["modelId"], env)
+            if not wait:
+                settings["served"] = row["modelId"]
+            elif wait != settings.get("wait"):
+                settings["wait"] = wait
+                log(f"{wait}. Esperando, puede tardar…")
         return False
     size = next((v for k, v in walk(row) if k == "contextLength"), None)
+    settings.pop("wait", None)
     settings.update(served=row["modelId"], context=wide(size, "Magnitude"))
     settings["file"] = str(target) if isinstance(target, Path) else None
     return True
@@ -537,7 +559,7 @@ class Guard(Watch):
         halt(self.process)
 
 
-def loaded(engine, end, command, target, env, settings):
+def loaded(engine, end, command, target, env, settings, log):
     try:
         state = end.get("/health")
         if engine in LINUX:
@@ -548,7 +570,7 @@ def loaded(engine, end, command, target, env, settings):
             return state.get("service") in NAMES and bool(state.get("loaded"))
     except (OSError, ValueError, AttributeError, http.client.HTTPException):
         return False
-    return magnitude_ready(command, target, env, settings)
+    return magnitude_ready(command, target, env, settings, log)
 
 
 def tail(text, count=3):
@@ -593,12 +615,12 @@ def serve(engine, target, log, context=None):
             watch = Guard(proc)
             try:
                 watch.thread.start()
-                while not loaded(engine, end, command, target, env, settings):
+                while not loaded(engine, end, command, target, env, settings, log):
                     if proc.poll() is not None:
                         text = file.read_text(encoding="utf-8", errors="replace")
                         raise RuntimeError(f"{title} no arrancó · " + tail(text))
                     if time.monotonic() - start > LOAD_S:
-                        raise TimeoutError(f"{title} agotó el tiempo de carga")
+                        raise TimeoutError(f"{title} agotó el tiempo de carga. {settings.get('wait') or ''}".strip())
                     if engine == "magnitude" and b"server will resume when" in file.read_bytes():
                         raise RuntimeError("Magnitude ya está abierto o actualizándose. Ciérralo y repite la medición")
                     time.sleep(0.5)

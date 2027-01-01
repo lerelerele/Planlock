@@ -42,6 +42,10 @@ elif "--plan" in args:
     print(json.dumps(dict(plan=dict(engine_argv=["--model", setup["file"], "--kv", "int8"]))))
 elif args[0] == "models":
     state = here / "loaded"
+    tries = here / "tries"
+    if args[1] == "load" and setup.get("refusal") and not tries.exists():
+        tries.write_text("")
+        sys.exit(json.dumps(dict(error=setup["refusal"]), indent=2))
     if args[1] == "load":
         state.write_text(args[2])
         sys.exit()
@@ -291,6 +295,18 @@ class ExternalTests(unittest.TestCase):
             self.assertEqual(row["weights"]["source"], "confirmados" if args[:1] == (str(weights),) else "desconocidos")
             for file in compare.store().glob("*.json"):
                 file.unlink()
+        tries = self.launcher.parent / "tries"
+        busy = dict(message="toy is still being assessed for this computer", code="model_not_ready")
+        self.setup(models=[name], refusal=busy, **common)
+        code, out, err = self.cli(str(weights), "--measure", "magnitude", "--rounds", "1")
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("aún está evaluando", out)
+        self.assertEqual(compare.stored()[0][0]["settings"], dict(kv=None, context=32768))
+        state.unlink()
+        tries.unlink()
+        never = dict(message="It needs 40 GB", code="model_does_not_fit")
+        self.setup(models=[name], refusal=never, **common)
+        self.assertIn("no pudo cargarlo · It needs 40 GB", self.cli("--measure", "magnitude")[2])
         other = str(tiny(self.root / "other.gguf", blocks=4))
         for args, values, reason in (
             ((other,), dict(models=[name, "hf:uno/dos"]), "no ha encontrado este archivo"),
@@ -310,7 +326,7 @@ class ExternalTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "no reconocida"), patch.object(
             external, "ask", return_value=(0, '{"models": []}', "")
         ):
-            external.magnitude_ready(["x"], "", {}, {})
+            external.magnitude_ready(["x"], "", {}, {}, print)
         waiting = "Another Magnitude app is serving on this machine; this server will resume when it stops."
         self.setup(models=["uno"], log=waiting, **dict(common, health=None))
         self.assertIn("ya está abierto", self.cli("--measure", "magnitude")[2])
