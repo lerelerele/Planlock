@@ -13,6 +13,19 @@ el comando con `python -m pip install .`. El lanzador necesita un motor compatib
 En Windows x64, `planlock --setup` permite instalar la versión Vulkan b13815 con verificación SHA-256.
 Para seleccionar otro ejecutable, define `PLANLOCK_SERVER` con la ruta de `llama-server`.
 
+### Instalar en Windows sin descargar el repositorio
+
+Hace falta Python 3.10 o posterior. Este enlace instala la rama de desarrollo.
+
+```console
+py -m pip install "https://github.com/lerelerele/planlock/archive/refs/heads/claude/nice-allen-k0arhm.zip"
+py -m planlock --setup
+py -m planlock --list
+```
+
+`py -m planlock` funciona aunque Windows no encuentre la orden `planlock`. Para actualizar, repite la primera orden
+con `--force-reinstall`.
+
 ## Probar un modelo
 
 Se admiten rutas a un GGUF de texto de un solo archivo y etiquetas locales exactas.
@@ -199,3 +212,13 @@ Falta validarlo en servidores y en DGX Spark. Esta versión se limita a texto GG
 Para una exportación concreta de Qwen3.5 crea una copia de texto sin visión ni MTP, comprueba los bytes de los
 tensores conservados y deja el original intacto. Reserva espacio adicional equivalente al archivo de origen.
 El estudio sobre entrenamiento distribuido tiene pruebas y criterios independientes.
+
+## Pendiente
+
+- Probar en una GPU y en Windows los nueve motores externos.
+- Medir la caché de expertos con Qwen3.6-35B-A3B. Su versión UD-Q4_K_M ocupa 22,7 GB en un solo archivo y, según su
+  código o su documentación, la admiten también PolyStrata y Seppia. Con Magnitude no se ha confirmado esa versión.
+- Abrir modelos repartidos en varios archivos. Sin eso no funciona Qwen4-35B-A3B de Unsloth, que viene en dos.
+- Elegir el motor automáticamente con `planlock MODELO`: detectar los instalados, medir los compatibles y guardar
+  el más rápido. Hoy hay que medirlos uno a uno con `--measure` y verlos con `--compare`.
+- Ofrecer un servidor propio y recomendar modelos según el equipo.
