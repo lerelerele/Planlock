@@ -21,33 +21,37 @@ from .workloads import message
 
 
 class Watch:
-    def __init__(self, process, host, plan):
+    def __init__(self, process, host=None, plan=None):
         self.process, self.host = process, host
-        self.mapping = host.monitored(plan.devices)
+        self.mapping = host.monitored(plan.devices) if host else {}
         self.stop = threading.Event()
         self.thread = threading.Thread(target=self.sample, daemon=True)
         self.low = {}
         self.problem = None
 
+    def read(self):
+        """Free memory of the devices in use, and whether it is time to stop."""
+        m = memory()
+        values = {"ram": m.free, "commit": m.commit}
+        cards = samples(self.host, self.mapping, graphics()) if self.mapping else {}
+        values.update({f"gpu{i}": card[3] for i, card in cards.items()})
+        hot = any(g[3] < 160 or g[4] >= 85 for g in cards.values())
+        return values, m.free < 768 or m.commit < 1024 or hot
+
+    def end(self):
+        self.process.terminate()
+
     def sample(self):
         while not self.stop.is_set():
             try:
-                m = memory()
-                values = {"ram": m.free, "commit": m.commit}
-                cards = samples(self.host, self.mapping, graphics()) if self.mapping else {}
-                for i, card in cards.items():
-                    values[f"gpu{i}"] = card[3]
+                values, limit = self.read()
                 self.low = {k: min(self.low.get(k, v), v) for k, v in values.items()}
-                if (
-                    m.free < 768
-                    or m.commit < 1024
-                    or any(g[3] < 160 or g[4] >= 85 for g in cards.values())
-                ):
+                if limit:
                     self.problem = "Margen de memoria o temperatura agotado"
             except (OSError, ValueError, KeyError):
                 self.problem = "No se pudo vigilar la memoria"
             if self.problem and not self.stop.is_set() and self.process.poll() is None:
-                self.process.terminate()
+                self.end()
                 return
             self.stop.wait(1)
 

@@ -9,7 +9,7 @@ import subprocess
 import sys
 import time
 
-from . import __version__, compare
+from . import __version__, compare, polystrata
 from .compat import adapt
 from .engine import serve
 from .hardware import locate, probe
@@ -43,7 +43,7 @@ def parser():
     mode.add_argument(
         "--measure",
         metavar="MOTOR[=URL]",
-        help="Medir un motor ya arrancado en este equipo, o el de Planlock si no hay URL, y guardarlo",
+        help="Medir un motor ya arrancado en este equipo. Sin URL, Planlock arranca y detiene llama.cpp o polystrata",
     )
     mode.add_argument("--compare", action="store_true", help="Comparar los motores medidos")
     p.add_argument("--served", metavar="ID", help="Modelo a medir si el motor ofrece varios")
@@ -220,14 +220,17 @@ def render(result):
         print(f"Descartados · {len(result['discarded'])}")
 
 
-def measure(name, end, model, origin, args, log):
+def measure(name, end, model, origin, args, log, settings=None):
     log(f"Midiendo {name} · {compare.clean(model, 120)}")
     result = compare.run(end, args.rounds or 3, log)
-    row = compare.keep(name, model, origin, args.rounds or 3, args.note, result)
+    row = compare.keep(name, model, origin, args.rounds or 3, args.note, result, settings)
     if args.json:
         print(json.dumps(row, ensure_ascii=False, allow_nan=False))
     else:
-        log("Medición guardada. Cierra ese motor antes de medir otro y usa --compare para ver la tabla.")
+        log(
+            "Medición guardada. Usa --compare para ver la tabla."
+            + ("" if settings else " Cierra ese motor antes de medir otro.")
+        )
     return 0
 
 
@@ -249,14 +252,21 @@ def main(argv=None):
     if args.ask is not None and not args.ask.strip():
         p.error("Escribe una pregunta")
     engine, _, url = (args.measure or "").partition("=")
+    managed = False
     if args.measure is not None:
         if not compare.NAME.fullmatch(engine):
             p.error("--measure requiere un nombre corto, como polystrata=http://127.0.0.1:8080")
-        if not url and not args.model:
-            p.error("Indica la URL del motor o un modelo para medir el motor de Planlock")
+        own = engine.lower().startswith(("llama.cpp", "planlock"))
+        managed = engine.lower() == "polystrata" and not url
+        if not url and not own and not managed:
+            p.error(f"Planlock no sabe arrancar {engine}. Arráncalo tú e indica su URL")
+        if not url and own and not args.model:
+            p.error("Indica un modelo para medir el motor de Planlock")
+        if managed and args.served and args.model:
+            p.error("--served elige un modelo ya instalado en PolyStrata. No indiques otro modelo")
         if url and args.pull:
             p.error("--pull no se usa al medir un motor externo")
-    if (args.served or args.note) and not args.measure or args.served and not url:
+    if (args.served or args.note) and not args.measure or args.served and not (url or managed):
         p.error("--served y --note acompañan a --measure")
     interactive = sys.stdin.isatty() and not args.json
 
@@ -280,6 +290,12 @@ def main(argv=None):
             served = end.choose(args.served)
             origin = compare.weights(args.model, end.weights_path(), log)
             return measure(engine, end, served, origin, args, log)
+        if managed and not args.model:
+            name = polystrata.choose(polystrata.locate(), args.served)
+            with polystrata.serve(name, log) as (end, settings):
+                served = end.choose()
+                origin = compare.weights(None, end.weights_path(), log)
+                return measure(engine, end, served, origin, args, log, settings)
         if args.list or not args.model:
             inventory(args.json)
             return 0
@@ -299,6 +315,16 @@ def main(argv=None):
             else:
                 show_integrity(report)
             return 0
+        if managed:
+            verify(model, log, expected=args.sha256)
+            context = max(args.context, compare.CONTEXT)
+            with (
+                polystrata.named(path, args.model) as file,
+                polystrata.serve(file, log, context) as (end, settings),
+            ):
+                end.choose()
+                origin = compare.weights(args.model, end.weights_path(), log)
+                return measure(engine, end, args.model, origin, args, log, settings)
         try:
             exe = locate()
         except FileNotFoundError:
@@ -363,7 +389,8 @@ def main(argv=None):
                 origin = dict(
                     sha256=checked["sha256"], precision=kinds, file=compare.label(path, args.model), source="confirmados"
                 )
-                return measure(engine, end, args.model, origin, args, log)
+                settings = dict(kv="fp16", context=args.context)
+                return measure(engine, end, args.model, origin, args, log, settings)
         result = dict(
             data,
             system=overview,

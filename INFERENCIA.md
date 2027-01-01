@@ -95,12 +95,35 @@ OpenAI con respuesta en directo. Dos motores no suelen caber a la vez en la GPU,
 | Comando | Resultado |
 |---|---|
 | `planlock qwen3:30b --measure llama.cpp` | Mide el motor de Planlock con su mejor reparto. |
-| `planlock --measure polystrata=http://127.0.0.1:8080` | Mide un motor que ya has arrancado tú. |
+| `planlock MODELO --measure polystrata` | Arranca PolyStrata con ese mismo archivo, lo mide y lo detiene. |
+| `planlock --measure polystrata --served NOMBRE` | Igual, con un modelo ya instalado en PolyStrata. |
+| `planlock --measure strata=http://127.0.0.1:8080` | Mide un motor que ya has arrancado tú. |
 | `planlock --compare` | Muestra juntas las mediciones de este equipo. |
 
-Cierra cada motor antes de medir el siguiente. Si el motor ofrece varios modelos, elige con `--served`. Si pide
+Cierra antes cualquier motor que hayas arrancado tú. Si el motor ofrece varios modelos, elige con `--served`. Si pide
 clave, ponla en la variable `PLANLOCK_API_KEY`. Con `--note "KV Q8"` guardas una condición junto a la medición.
-Solo se aceptan direcciones de este equipo. Planlock no arranca ni detiene los motores externos.
+Solo se aceptan direcciones de este equipo. Planlock arranca y detiene llama.cpp y PolyStrata. Los demás motores
+los arrancas y cierras tú.
+
+### PolyStrata
+
+PolyStrata debe estar instalado. Planlock no lo descarga. Lo busca en su carpeta habitual y en el `PATH`, o en la
+ruta que pongas en `PLANLOCK_POLYSTRATA`, que también puede ser la carpeta de su código ya preparado.
+
+Con un archivo tuyo, Planlock pide la memoria de la conversación en `fp16`, sin comprimir, igual que en llama.cpp. Solo
+permite su ajuste automático sin pérdida y se detiene si PolyStrata cambia esa precisión. Con un modelo instalado en
+PolyStrata respeta las opciones que tenga y las muestra en la tabla. Si dos motores usan precisiones distintas, avisa.
+
+Cada sesión usa un puerto libre local y una clave de un solo uso. Planlock cierra PolyStrata al terminar, con Ctrl+C,
+ante un fallo, con poca RAM o con la GPU a 85 °C. Si Windows cierra Planlock a la fuerza, comprueba que PolyStrata no
+siga abierto. Los modelos de Ollama se le prestan mediante un enlace temporal, sin copiarlos. No se modifica la
+configuración de PolyStrata, que sí guarda en su caché una copia pequeña del vocabulario y puede buscar sus
+actualizaciones por su cuenta.
+
+PolyStrata no abre todas las arquitecturas. Admite Qwen3.6, Qwen4 y Gemma 4, entre otras. No admite `gpt-oss` ni los
+Qwen3 MoE como `qwen3:30b`. Planlock lo comprueba antes de cargar nada.
+
+### Cómo se compara
 
 Cada uso envía el mismo texto a todos, precedido de un código aleatorio para que no reutilicen una entrada
 anterior. El código usa 8.000 caracteres y los documentos 16.000, de modo que el motor necesita un contexto de
@@ -109,15 +132,16 @@ La velocidad sale del reloj de Planlock. Solo el número de tokens procede del m
 
 Hay ganador entre motores cuando usan los mismos pesos, la diferencia supera el 5 % y todas sus rondas son más
 rápidas. Si los pesos son distintos o desconocidos, la tabla lo advierte. Los pesos son `confirmados` si el motor
-indica qué archivo ha cargado y `declarados` si solo lo indicas tú. Planlock no detecta si un motor reduce la
-precisión de la memoria de la conversación. Tres preguntas con respuesta única descubren fallos graves, pero no
+indica qué archivo ha cargado y `declarados` si solo lo indicas tú. Planlock solo conoce la precisión de la memoria
+de la conversación en los motores que arranca él. Tres preguntas con respuesta única descubren fallos graves, pero no
 miden la calidad del modelo.
 
 El motor de Planlock lee la entrada en lotes de 128 tokens para ahorrar memoria, lo que puede perjudicarle con
 textos largos. Para comparar otra configuración de llama.cpp, arranca tu propio `llama-server` y mídelo por su URL.
 
-El comparador se ha probado con llama.cpp en CPU y con el servidor de PolyStrata usando su motor simulado, que
-comprueba la API y no la velocidad. Strata y Basalt no se han probado.
+El comparador se ha probado con llama.cpp en CPU. El arranque y el cierre de PolyStrata se han probado en Linux con su
+programa y su servidor reales, pero con un motor simulado. Eso comprueba el control y no la velocidad. Falta probarlo
+con su motor real en una GPU y en Windows. Strata y Basalt no se han probado.
 
 ## Alcance de esta versión
 

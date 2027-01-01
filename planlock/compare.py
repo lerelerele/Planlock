@@ -321,7 +321,7 @@ def store():
     return paths()[0] / "comparador"
 
 
-def keep(name, model, origin, rounds, note, result):
+def keep(name, model, origin, rounds, note, result, settings=None):
     row = dict(
         version=VERSION,
         engine=name,
@@ -329,6 +329,7 @@ def keep(name, model, origin, rounds, note, result):
         weights=origin,
         rounds=rounds,
         note=clean(note, 120) if note else None,
+        settings=settings,
         machine=digest(machine()),
         measured_at=int(time.time()),
         **result,
@@ -359,6 +360,7 @@ def recorded_row(file):
             doc["checksum"] == digest(row)
             and row["version"] == VERSION
             and set(row["uses"]) == set(USES)
+            and isinstance(row.get("settings") or {}, dict)
             and all(0 < v < math.inf for v in scores(row))
         )
         return row if good else None
@@ -385,6 +387,11 @@ def beats(a, b):
     )
 
 
+def kv(row):
+    """Precision of the conversation memory, when Planlock started the engine and knows it."""
+    return (row.get("settings") or {}).get("kv")
+
+
 def conclude(rows):
     """Only equal weights support a claim about the engine itself."""
     groups = {}
@@ -406,6 +413,11 @@ def conclude(rows):
             lines.append(f"{title} · una sola ronda no basta para elegir. Mide con --rounds 3.")
         else:
             lines.append(f"{title} · empate entre {first['engine']} y {second['engine']}.")
+        if kv(first) and kv(second) and kv(first) != kv(second):
+            lines.append(
+                f"Ojo · {first['engine']} guarda la conversación en {kv(first)} y {second['engine']} en "
+                f"{kv(second)}. No es una comparación con la misma precisión."
+            )
     known = {row["weights"]["sha256"] for row in rows}
     if len(rows) > 1 and (len(known) > 1 or None in known):
         clear = all(beats(rows[0], r) for r in rows[1:])
@@ -437,6 +449,12 @@ def show(rows, other, as_json=False):
         kinds = " · ".join(f"{k} {v:g} %" for k, v in list((w["precision"] or {}).items())[:3])
         detail = f"{w['source']} · {kinds}" if kinds else "precisión desconocida"
         print(f"  Pesos · {w['file'] or 'archivo desconocido'} · {detail}")
+        s = row.get("settings")
+        if s:
+            size = f" · contexto {s['context']}" if s.get("context") else ""
+            extra = " · lector de imágenes cargado" * bool(s.get("images"))
+            extra += " · con su ajuste automático" * bool(s.get("tuned"))
+            print(f"  Memoria de la conversación · {kv(row) or 'la que usa por defecto'}{size}{extra}")
         if row["note"]:
             print(f"  Nota tuya · {row['note']}")
         print(f"  {'Uso':<12} {'Entrada':>8} {'1er token':>11} {'Generación':>12} {'Total':>10}")
@@ -464,9 +482,9 @@ def show(rows, other, as_json=False):
         for line in conclude(rows):
             print(line)
         print("Total · tiempo para la misma cantidad de tokens, con el modelo ya cargado.")
-        print(
-            "Planlock no ve si un motor reduce la precisión de la memoria de la conversación. Consulta sus opciones."
-        )
+        unseen = ", ".join(r["engine"] for r in rows if not kv(r))
+        if unseen:
+            print(f"Precisión de la memoria de la conversación sin comprobar en {unseen}.")
         print("Las comprobaciones detectan fallos graves. No miden la calidad del modelo.")
     if other:
         print(f"Omitidas {other} mediciones de otro equipo, controlador o versión.")

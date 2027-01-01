@@ -34,6 +34,8 @@ class Engine(BaseHTTPRequestHandler):
             return self.reply({}, 401)
         if self.path == "/v1/models":
             return self.reply(dict(data=s.get("models", [dict(id="toy")])))
+        if self.path == "/health" and s.get("health"):
+            return self.reply(dict(service="strata", loaded=True))
         if self.path == "/props" and s.get("path"):
             return self.reply(dict(model_path=s["path"]))
         self.reply({}, 404)
