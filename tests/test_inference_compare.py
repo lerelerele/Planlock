@@ -1,6 +1,7 @@
 """Offline checks for the engine comparator, against a small local HTTP server."""
 
 import contextlib
+import inspect
 import io
 import json
 import tempfile
@@ -205,10 +206,12 @@ class CompareTests(unittest.TestCase):
             compare.read(lines[:5], 0.5)
 
     def test_latency_uses_the_fine_clock(self):
-        # A clock that stands still, as the coarse one of Windows does between steps.
-        with patch.object(time, "monotonic", return_value=1.0), engine(pause=0.001) as (_, url):
-            code, _, err = self.cli("--measure", "motor=" + url, "--rounds", "1")
-        self.assertEqual((code, err), (0, ""))
+        # Before Python 3.13, the other clock moves in steps of about 15 ms on Windows.
+        self.assertIs(inspect.signature(compare.read).parameters["clock"].default, time.perf_counter)
+        with patch.object(time, "monotonic", side_effect=AssertionError), engine(pause=0.001) as (_, url):
+            end = compare.Endpoint(url, None)
+            end.choose()
+            self.assertGreater(end.ask("hola", 101)["first_ms"], 0)
 
     def test_conclusions_need_a_clear_gap(self):
         def row(name, times, sha="s", model="m"):
