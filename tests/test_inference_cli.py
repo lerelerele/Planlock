@@ -6,6 +6,7 @@ import io
 import json
 import os
 import re
+import shutil
 import struct
 import subprocess
 import tempfile
@@ -162,6 +163,33 @@ class Offline(unittest.TestCase):
         tag.write_text(json.dumps(dict(layers=[layer])))
         self.assertNotIn("example:test", models.catalog())
 
+    @unittest.skipUnless(os.name == "nt", "Windows permissions")
+    def test_workspace_files_are_not_private(self):
+        def rules(path):
+            text = subprocess.run(["icacls", str(path)], capture_output=True, text=True, check=True).stdout
+            return sorted(re.findall(r"[^\\\s:]+:(?:\([^)]*\))+", text))
+
+        # self.root is private, so this needs an ordinary folder.
+        home = Path(tempfile.gettempdir()) / f"planlock-{os.urandom(8).hex()}"
+        home.mkdir()
+        self.addCleanup(shutil.rmtree, home, True)
+
+        def install(temp, name):
+            (temp / "engine").mkdir()
+            (temp / "engine/server.exe").write_bytes(b"x")
+            (temp / "engine").rename(home / name)
+            return rules(home / name), rules(home / name / "server.exe")
+
+        (home / "plain").mkdir()
+        (home / "plain/server.exe").write_bytes(b"x")
+        plain = rules(home / "plain"), rules(home / "plain/server.exe")
+        self.assertTrue(all(plain))
+        with models.workspace(home) as temp:
+            self.assertEqual(install(temp, "engine"), plain)
+        # The control: the folders of tempfile are the ones that hide their content.
+        with tempfile.TemporaryDirectory(dir=home) as temp:
+            self.assertNotEqual(install(Path(temp), "private"), plain)
+
     def test_setup_repairs_an_incomplete_engine(self):
         buffer = io.BytesIO()
         with zipfile.ZipFile(buffer, "w") as z:
@@ -189,12 +217,6 @@ class Offline(unittest.TestCase):
             self.assertEqual(provision.setup(), found)
             (aside,) = self.root.glob("engine-incompleto-*")
             self.assertEqual((aside / "old.dll").read_bytes(), b"old")
-            if os.name == "nt":
-                # Every permission comes from the parent folder, so any window of the person can read it.
-                for path in (target, found):
-                    rules = subprocess.run(["icacls", str(path)], capture_output=True, text=True).stdout
-                    rules = re.findall(r":((?:\([^)]*\))+)", rules)
-                    self.assertTrue(rules and all("(I)" in rule for rule in rules), rules)
             self.assertFalse(list(self.root.glob("tmp-*")))
             with patch.object(provision, "locate", side_effect=FileNotFoundError):
                 with self.assertRaisesRegex(RuntimeError, "antivirus"), patch.object(
