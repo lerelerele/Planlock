@@ -138,7 +138,8 @@ class Session:
 
     def stream(self, route, body, timeout=180):
         with self.request(route, body, timeout) as r:
-            require(r.status == 200, f"El motor rechazó la petición (HTTP {r.status})")
+            if r.status != 200:
+                raise Rejected(f"El motor rechazó la petición (HTTP {r.status})")
             for line in r:
                 if not line.startswith(b"data:"):
                     continue
@@ -210,47 +211,93 @@ class Session:
             output=hashlib.sha256(answer.encode()).hexdigest(),
         )
 
-    def chat(self, question):
+    def chat(self, messages):
         """Without a limit of its own, an answer can use the rest of the context."""
         body = dict(
-            messages=[dict(role="user", content=question)],
+            messages=messages,
             stream=True,
+            stream_options=dict(include_usage=True),
             temperature=0,
             seed=19019,
-            cache_prompt=False,
+            cache_prompt=True,
             reasoning_effort="low",
             chat_template_kwargs=dict(enable_thinking=False),
         )
-        speak(self.stream("/v1/chat/completions", body))
+        return speak(self.stream("/v1/chat/completions", body))
 
 
 class Unanswered(ValueError):
     """One question failed, but the engine is still there for the next."""
 
 
+class Rejected(Unanswered, RuntimeError):
+    """The engine refused a request, for example because the conversation does not fit."""
+
+
+# Tokens that the chat template adds around each message, roughly.
+MARKS = 8
+
+
+class Conversation:
+    """The questions and answers so far. It forgets the oldest ones before they fill the context."""
+
+    def __init__(self, session, context, log):
+        self.session, self.context, self.log = session, context, log
+        self.clear()
+
+    def clear(self):
+        self.messages = []
+        # Tokens for each character. Corrected with what the engine counts.
+        self.rate = 0.4
+
+    def tokens(self, messages):
+        return self.rate * sum(len(m["content"]) for m in messages) + MARKS * len(messages)
+
+    def ask(self, text):
+        messages = [*self.messages, dict(role="user", content=text)]
+        # Leave a part of the context for the answer.
+        while len(messages) > 1 and self.tokens(messages) > self.context * 0.6:
+            messages = messages[2:]
+        while True:
+            try:
+                answer, used = self.session.chat(messages)
+                break
+            except Rejected:
+                if len(messages) == 1:
+                    raise
+                messages = messages[2:]
+        if len(messages) <= len(self.messages):
+            self.log("[He olvidado el principio de la conversación para hacer sitio. Con --context cabe más.]")
+        self.messages = [*messages, dict(role="assistant", content=answer)]
+        size = sum(len(m["content"]) for m in self.messages)
+        if used and size > 400:
+            self.rate = max(0.1, (used - MARKS * len(self.messages)) / size)
+
+
 def speak(items):
-    """Print an answer as it arrives, and say so when it is missing or cut."""
-    thinking = visible = False
-    finish = None
+    """Print an answer as it arrives, and say so when it is missing or cut. Returns it with all the tokens used."""
+    thinking, finish, used, pieces = False, None, None, []
     for item in items:
+        usage = item.get("usage") or {}
+        used = sum(usage.get(k) or 0 for k in ("prompt_tokens", "completion_tokens")) or used
         for choice in item.get("choices") or []:
             delta = choice.get("delta") or {}
             text = delta.get("content")
             if text:
-                if thinking and not visible:
+                if thinking and not pieces:
                     print()
                 print(text, end="", flush=True)
-                visible = True
-            elif not thinking and not visible and (delta.get("reasoning_content") or delta.get("reasoning")):
+                pieces.append(text)
+            elif not thinking and not pieces and (delta.get("reasoning_content") or delta.get("reasoning")):
                 print("(pensando…)", end="", flush=True)
                 thinking = True
             finish = choice.get("finish_reason") or finish
     print()
-    advice = "Repite con un --context mayor que el actual (2048 si no lo indicaste)."
-    if visible and finish == "length":
+    advice = "Repite con un --context mayor que el actual (8192 si no lo indicaste)."
+    if pieces and finish == "length":
         print(f"[Respuesta cortada por falta de espacio. {advice}]")
-    if visible and finish:
-        return
+    if pieces and finish:
+        return "".join(pieces), used
     if thinking and finish == "length":
         raise Unanswered(f"El modelo gastó todo el espacio pensando y no llegó a responder. {advice}")
     if finish:

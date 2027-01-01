@@ -48,6 +48,12 @@ El chat usa la plantilla del GGUF. Las personalizaciones externas de Ollama pued
 Con solo el nombre, Planlock mide y pregunta si quieres ejecutar el modelo. Cada pregunta es independiente.
 Pulsa Intro en una línea vacía para salir. En una terminal sin entrada interactiva omite la pregunta de inicio.
 
+## El chat
+
+Recuerda la conversación hasta que sales. `/nueva` empieza otra e Intro sin texto termina. No se guarda en el disco.
+El contexto por defecto es de 8192 tokens, o el máximo del modelo si es menor. Cuando se llena, Planlock avisa y olvida
+lo más antiguo. Con `--context` cabe más, si hay memoria.
+
 ## Cómo elige
 
 Calcula el espacio para pesos, contexto y márgenes de memoria. Por defecto compara hasta dos repartos válidos.

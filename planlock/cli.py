@@ -11,7 +11,7 @@ import time
 
 from . import __version__, choice, compare, external
 from .compat import adapt
-from .engine import Unanswered, serve
+from .engine import Conversation, Unanswered, serve
 from .hardware import locate, probe
 from .integrity import check_precision, precision, verify
 from .models import catalog, inspect, require, resolve
@@ -69,7 +69,7 @@ def parser():
         action="store_true",
         help="Continuar aunque los pesos no tengan la precisión que indica el nombre",
     )
-    p.add_argument("--context", type=int, default=2048, help="Contexto en tokens (2048)")
+    p.add_argument("--context", type=int, help="Contexto en tokens (8192, o el máximo del modelo si es menor)")
     p.add_argument(
         "--rounds",
         type=int,
@@ -253,11 +253,12 @@ def measure(name, end, model, origin, args, log, settings=None, identity=None):
     return 0
 
 
-def talk(session, args, log):
+def talk(session, context, args, log):
+    talk = Conversation(session, context, log)
     if args.ask:
-        session.chat(args.ask)
+        talk.ask(args.ask)
         return
-    log("Consultas independientes, sin historial. Pulsa Intro para salir.")
+    log("Recuerdo esta conversación hasta que salgas. /nueva empieza otra. Pulsa Intro para salir.")
     while True:
         try:
             message = input("\nPregunta > ").strip()
@@ -265,15 +266,20 @@ def talk(session, args, log):
             break
         if not message:
             break
+        if message.lower() in ("/nueva", "/nuevo"):
+            talk.clear()
+            log("Conversación nueva.")
+            continue
         try:
-            session.chat(message)
+            talk.ask(message)
         except Unanswered as exc:
             log(f"Planlock · {exc}")
 
 
 def open_with(engine, path, args, log):
-    with external.launch(engine, path, args.model, log, max(args.context, compare.CONTEXT)) as (end, _):
-        talk(end, args, log)
+    context = max(args.context, compare.CONTEXT)
+    with external.launch(engine, path, args.model, log, context) as (end, settings):
+        talk(end, settings.get("context") or context, args, log)
 
 
 def main(argv=None):
@@ -316,6 +322,7 @@ def main(argv=None):
             p.error("--pull no se usa al medir un motor externo")
     if (args.served or args.note) and not args.measure or args.served and not (url or managed):
         p.error("--served y --note acompañan a --measure")
+    chosen, args.context = args.context, args.context or compare.CONTEXT
     interactive = sys.stdin.isatty() and not args.json
     forced = args.engine if args.engine in external.OPEN else None
     if args.engine != "auto" and (args.measure or args.plan or args.verify or not args.model):
@@ -369,6 +376,8 @@ def main(argv=None):
             pull(args.model)
             path = resolve(args.model)
         model = inspect(path)
+        if not chosen and model.max_context:
+            args.context = min(args.context, model.max_context)
         kinds = check_precision(args.model, model, args.accept_precision, log)
         if args.verify:
             report = dict(verify(model, log, True, args.sha256), precision=kinds)
@@ -430,7 +439,8 @@ def main(argv=None):
                     log("No hay ningún reparto con margen suficiente.")
             return 0 if plans else 2
         checked = verify(model, log, expected=args.sha256)
-        automatic = args.engine == "auto" and not args.measure
+        fits = not model.max_context or model.max_context >= compare.CONTEXT
+        automatic = args.engine == "auto" and not args.measure and fits
         names = choice.rivals(args.accept_compression, log) if automatic else []
         if args.measure or names:
             # The comparison needs this context, and the profile measured with it serves the chat too.
@@ -538,7 +548,7 @@ def main(argv=None):
         )
         log("Cargando la configuración seleccionada…")
         with serve(exe, model, current, plan, args.context) as session:
-            talk(session, args, log)
+            talk(session, args.context, args, log)
         return 0
     except KeyboardInterrupt:
         print("\nInterrumpido.", file=sys.stderr)

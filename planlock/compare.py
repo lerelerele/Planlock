@@ -11,7 +11,7 @@ import statistics
 import time
 from urllib.parse import urlsplit
 
-from .engine import speak
+from .engine import Rejected, speak
 from .hardware import graphics, memory
 from .integrity import precision, published, verify
 from .models import inspect, paths, require, resolve
@@ -110,47 +110,49 @@ class Endpoint:
             return None
         return path if isinstance(path, str) and path else None
 
-    def post(self, text, tokens, **extra):
+    def post(self, messages, tokens, **extra):
         """Start a streamed answer. Without reasoning, if the engine lets us choose."""
         basic = dict(
             model=self.model,
-            messages=[dict(role="user", content=text)],
+            messages=messages,
             max_tokens=tokens,
             temperature=0,
             stream=True,
             stream_options=dict(include_usage=True),
         )
         extra = dict(
-            extra, seed=19019, cache_prompt=False, chat_template_kwargs=dict(enable_thinking=False)
+            dict(seed=19019, cache_prompt=False, chat_template_kwargs=dict(enable_thinking=False)), **extra
         )
         tic = time.perf_counter()
         conn, r = self.open("/v1/chat/completions", basic if self.reduced else dict(basic, **extra))
         if r.status in (400, 422) and not self.reduced:
             # Strict servers refuse fields outside the common API.
             conn.close()
-            self.reduced = True
             tic = time.perf_counter()
             conn, r = self.open("/v1/chat/completions", basic)
+            self.reduced = r.status == 200
         if r.status != 200:
             try:
                 detail = clean(r.read(2000).decode("utf-8", "replace"), 200)
             finally:
                 conn.close()
-            raise RuntimeError(f"El motor rechazó la petición (HTTP {r.status}) {detail}")
+            raise Rejected(f"El motor rechazó la petición (HTTP {r.status}) {detail}")
         return conn, r, tic
 
     def ask(self, text, tokens):
-        conn, r, tic = self.post(text, tokens, ignore_eos=tokens != CHECK_TOKENS)
+        conn, r, tic = self.post(
+            [dict(role="user", content=text)], tokens, ignore_eos=tokens != CHECK_TOKENS
+        )
         try:
             return read(r, tic)
         finally:
             conn.close()
 
-    def chat(self, question):
+    def chat(self, messages):
         """Print one answer as it arrives."""
-        conn, r, _ = self.post(question, 4096)
+        conn, r, _ = self.post(messages, 4096, cache_prompt=True)
         try:
-            speak(events(r))
+            return speak(events(r))
         finally:
             conn.close()
 

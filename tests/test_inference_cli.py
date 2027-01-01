@@ -466,6 +466,9 @@ class Offline(unittest.TestCase):
                 engine.speak(items)
             return out.getvalue()
 
+        with contextlib.redirect_stdout(io.StringIO()):
+            usage = dict(usage=dict(prompt_tokens=5, completion_tokens=2), choices=[])
+            self.assertEqual(engine.speak([item(content="Ho"), item("stop", content="la"), usage]), ("Hola", 7))
         think, text = item(reasoning_content="a ver"), item(content="Hola")
         self.assertEqual(show(text, item("stop")), "Hola\n")
         self.assertEqual(show(think, think, text, item("stop")), "(pensando…)\nHola\n")
@@ -478,19 +481,60 @@ class Offline(unittest.TestCase):
             with self.subTest(reason), self.assertRaisesRegex(engine.Unanswered, reason):
                 show(*items)
 
+    def test_a_model_with_a_short_context_is_not_compared(self):
+        with (
+            patch.object(cli, "probe", return_value=self.host),
+            patch.object(cli, "locate", return_value="engine"),
+            patch.object(cli.choice, "rivals", side_effect=AssertionError),
+            patch.object(cli, "calibrate", side_effect=ValueError("fin")) as calibrate,
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            self.assertEqual(cli.main([str(self.model.path), "--bench"]), 1)
+        self.assertEqual(calibrate.call_args[0][3]["context"], 4096)
+
+    def test_the_conversation_forgets_its_beginning_when_full(self):
+        sent, said = [], []
+
+        class Chat:
+            limit = 10**9
+
+            def chat(self, messages):
+                size = sum(len(m["content"]) for m in messages)
+                if size > self.limit:
+                    raise engine.Rejected("HTTP 400")
+                sent.append(len(messages))
+                return "y" * 400, (size + 400) // 4
+
+        talk = engine.Conversation(Chat(), 1000, said.append)
+        for _ in range(8):
+            talk.ask("x" * 400)
+        self.assertEqual(sent[:2], [1, 3])
+        self.assertTrue(said)
+        self.assertLess(max(sent), 8)
+        self.assertEqual({m["role"] for m in talk.messages[::2]}, {"user"})
+        # The engine has the last word about what fits.
+        talk.session.limit = 500
+        talk.ask("z" * 400)
+        self.assertEqual(sent[-1], 1)
+        with self.assertRaises(engine.Rejected):
+            talk.ask("z" * 600)
+
     def test_a_failed_answer_does_not_close_the_chat(self):
         asked = []
 
         class Chat:
-            def chat(self, text):
-                asked.append(text)
+            def chat(self, messages):
+                asked.append([m["content"] for m in messages])
                 if len(asked) == 1:
                     raise engine.Unanswered("sin respuesta")
+                return "r" + messages[-1]["content"], 20
 
         said = []
-        with patch("builtins.input", side_effect=["una", "dos", ""]):
-            cli.talk(Chat(), type("Args", (), dict(ask=None))(), said.append)
-        self.assertEqual(asked, ["una", "dos"])
+        with patch("builtins.input", side_effect=["una", "dos", "tres", "/nueva", "cuatro", ""]):
+            cli.talk(Chat(), 8192, type("Args", (), dict(ask=None))(), said.append)
+        # The failed question is left out, the rest is remembered until a new conversation.
+        self.assertEqual(asked, [["una"], ["dos"], ["dos", "rdos", "tres"], ["cuatro"]])
         self.assertIn("Planlock · sin respuesta", said)
 
     def test_interactive_confirmation_and_cancel(self):
@@ -513,9 +557,10 @@ class Offline(unittest.TestCase):
             with patch("builtins.input", return_value="n"):
                 self.assertEqual(cli.main([str(self.model.path)]), 0)
             serve.assert_not_called()
+            serve.return_value.__enter__.return_value.chat.return_value = ("hola", 9)
             with patch("builtins.input", side_effect=["s", "hola", ""]):
                 self.assertEqual(cli.main([str(self.model.path)]), 0)
-            serve.return_value.__enter__.return_value.chat.assert_called_once_with("hola")
+            serve.return_value.__enter__.return_value.chat.assert_called_once_with([dict(role="user", content="hola")])
             stdin.isatty.return_value = False
             with patch("builtins.input", side_effect=AssertionError):
                 self.assertEqual(cli.main([str(self.model.path)]), 0)

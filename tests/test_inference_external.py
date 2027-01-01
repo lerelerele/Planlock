@@ -8,14 +8,18 @@ import subprocess
 import sys
 import time
 import unittest
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
 from planlock import choice, cli, compare, external, hardware, planner
 from tests import test_inference_compare as base
-from tests.test_inference_cli import machine, tiny
+from tests import test_inference_cli
+from tests.test_inference_cli import machine
 
+# The comparison needs a context of 8192.
+tiny = partial(test_inference_cli.tiny, extra={"toy.context_length": 32768})
 ROOT = Path(__file__).resolve().parents[1]
 LAUNCHER = '''
 import json, os, subprocess, sys
@@ -344,7 +348,10 @@ class ExternalTests(unittest.TestCase):
         def own(exe, model, host, plan, context):
             starts.append(context)
             with base.engine(key="k", pause=pause) as (server, _):
-                chat = lambda text: print("responde llama.cpp")  # noqa: E731
+                def chat(messages):
+                    print("responde llama.cpp")
+                    return "x", 10
+
                 yield SimpleNamespace(port=server.server_port, headers=dict(Authorization="Bearer k"), chat=chat)
 
         def calibrate(exe, host, model, options, *rest):
