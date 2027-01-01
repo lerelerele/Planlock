@@ -173,17 +173,17 @@ class Session:
             cache_prompt=False,
             ignore_eos=True,
         )
-        tic = time.monotonic()
+        tic = time.perf_counter()
         pieces, first, final = [], None, None
         for item in self.stream("/completion", body, timeout):
             if item.get("content"):
                 if not pieces:
-                    first = time.monotonic()
+                    first = time.perf_counter()
                 pieces.append(item["content"])
             if item.get("stop"):
                 final = item
                 break
-        elapsed = time.monotonic() - tic
+        elapsed = time.perf_counter() - tic
         require(first and final and final.get("timings"), "Medición incompleta")
         t = final["timings"]
         require(

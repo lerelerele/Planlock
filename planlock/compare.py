@@ -123,13 +123,13 @@ class Endpoint:
             ignore_eos=tokens != CHECK_TOKENS,
             chat_template_kwargs=dict(enable_thinking=False),
         )
-        tic = time.monotonic()
+        tic = time.perf_counter()
         conn, r = self.open("/v1/chat/completions", basic if self.reduced else dict(basic, **extra))
         if r.status in (400, 422) and not self.reduced:
             # Strict servers refuse fields outside the common API.
             conn.close()
             self.reduced = True
-            tic = time.monotonic()
+            tic = time.perf_counter()
             conn, r = self.open("/v1/chat/completions", basic)
         try:
             if r.status != 200:
@@ -144,7 +144,8 @@ def clean(text, limit):
     return "".join(c if c.isprintable() else " " for c in str(text))[:limit]
 
 
-def read(lines, tic, clock=time.monotonic):
+# Before Python 3.13, time.monotonic moves in steps of about 15 ms on Windows.
+def read(lines, tic, clock=time.perf_counter):
     """Time the visible stream. Token counts come from the engine, never from the chunks."""
     first = last = None
     chunks, answer, finish = 0, [], None

@@ -204,6 +204,12 @@ class CompareTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "incompleta"):
             compare.read(lines[:5], 0.5)
 
+    def test_latency_uses_the_fine_clock(self):
+        # A clock that stands still, as the coarse one of Windows does between steps.
+        with patch.object(time, "monotonic", return_value=1.0), engine(pause=0.001) as (_, url):
+            code, _, err = self.cli("--measure", "motor=" + url, "--rounds", "1")
+        self.assertEqual((code, err), (0, ""))
+
     def test_conclusions_need_a_clear_gap(self):
         def row(name, times, sha="s", model="m"):
             uses = {u: dict(rows=[dict(total_ms=t) for t in times]) for u in compare.USES}
