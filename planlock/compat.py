@@ -5,10 +5,9 @@ import json
 import os
 import shutil
 import struct
-import tempfile
 from pathlib import Path
 
-from .models import MIB, file_id, inspect, paths, require
+from .models import MIB, file_id, inspect, paths, require, workspace
 from .tuning import digest, save
 
 
@@ -94,8 +93,8 @@ def adapt(model, host, log):
         "Sin espacio para una copia compatible independiente de Qwen3.5",
     )
     log("Qwen3.5 · preparando una copia local para texto, sin visión ni MTP")
-    with tempfile.TemporaryDirectory(dir=folder) as temp:
-        path = Path(temp) / "weights.gguf"
+    with workspace(folder) as temp:
+        path = temp / "weights.gguf"
         hasher = hashlib.sha256()
         with model.path.open("rb") as f, path.open("xb") as out:
             header, ranges, size = text_header(model, f.read(model.index_end))

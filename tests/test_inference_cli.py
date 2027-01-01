@@ -5,7 +5,9 @@ import hashlib
 import io
 import json
 import os
+import re
 import struct
+import subprocess
 import tempfile
 import unittest
 import zipfile
@@ -187,6 +189,13 @@ class Offline(unittest.TestCase):
             self.assertEqual(provision.setup(), found)
             (aside,) = self.root.glob("engine-incompleto-*")
             self.assertEqual((aside / "old.dll").read_bytes(), b"old")
+            if os.name == "nt":
+                # Every permission comes from the parent folder, so any window of the person can read it.
+                for path in (target, found):
+                    rules = subprocess.run(["icacls", str(path)], capture_output=True, text=True).stdout
+                    rules = re.findall(r":((?:\([^)]*\))+)", rules)
+                    self.assertTrue(rules and all("(I)" in rule for rule in rules), rules)
+            self.assertFalse(list(self.root.glob("tmp-*")))
             with patch.object(provision, "locate", side_effect=FileNotFoundError):
                 with self.assertRaisesRegex(RuntimeError, "antivirus"), patch.object(
                     provision.time, "time", return_value=1

@@ -7,14 +7,13 @@ import platform
 import shutil
 import subprocess
 import sys
-import tempfile
 import time
 import urllib.request
 import zipfile
 from pathlib import Path
 
 from .hardware import locate
-from .models import ALIAS, paths, require
+from .models import ALIAS, paths, require, workspace
 
 RELEASE = (
     "https://github.com/ggml-org/llama.cpp/releases/download/b13815/llama-b13815-bin-win-vulkan-x64.zip"
@@ -42,8 +41,8 @@ def setup():
         len(payload) == SIZE and hashlib.sha256(payload).hexdigest() == EXPECTED,
         "La descarga del motor no coincide con la versión verificada",
     )
-    with tempfile.TemporaryDirectory(dir=home) as tmp, zipfile.ZipFile(io.BytesIO(payload)) as z:
-        staging = Path(tmp) / "engine"
+    with workspace(home) as tmp, zipfile.ZipFile(io.BytesIO(payload)) as z:
+        staging = tmp / "engine"
         staging.mkdir()
         for row in z.infolist():
             name = Path(row.filename).name

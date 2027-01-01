@@ -1,9 +1,12 @@
 """Resolve exact names locally and inspect GGUF without loading any weights."""
 
+import contextlib
 import hashlib
 import json
 import os
 import re
+import secrets
+import shutil
 import struct
 from dataclasses import dataclass
 from pathlib import Path
@@ -31,6 +34,21 @@ def paths():
     base = Path(os.environ.get("PLANLOCK_HOME", default)).expanduser()
     models = Path(os.environ.get("PLANLOCK_MODELS", base / "models")).expanduser()
     return base.resolve(), models.resolve()
+
+
+@contextlib.contextmanager
+def workspace(parent):
+    """A temporary folder whose files can be moved to parent.
+
+    On Windows, the folders of tempfile are private, and so are the files moved out of them. What an
+    administrator installs would be hidden from the normal windows of the same person.
+    """
+    folder = parent / f"tmp-{secrets.token_hex(8)}"
+    folder.mkdir()
+    try:
+        yield folder
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
 
 
 def catalog():
