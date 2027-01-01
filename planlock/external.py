@@ -4,6 +4,7 @@ Most of them open a file directly. Strata and Magnitude only serve models that t
 """
 
 import contextlib
+import hashlib
 import http.client
 import json
 import os
@@ -20,7 +21,7 @@ from pathlib import Path
 from .compare import CONTEXT, WHOLE, Endpoint, clean
 from .engine import Watch
 from .hardware import graphics, memory
-from .models import inspect, paths, require
+from .models import MIB, inspect, paths, require
 
 LOAD_S = 1200
 HIDDEN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -390,10 +391,30 @@ def same(value, path):
         return False
 
 
+def magnitude_hash(path):
+    """Magnitude names a file after its header, its length and both ends of its weights."""
+    head, size = inspect(path).head, path.stat().st_size
+    first = head + min(size - head, MIB)
+    digest = hashlib.sha256()
+    with path.open("rb") as f:
+        while f.tell() < first:
+            digest.update(f.read(min(MIB, first - f.tell())))
+        f.seek(max(size - MIB, first))
+        digest.update(f.read())
+    digest.update(size.to_bytes(8, "little"))
+    return hashlib.sha256(digest.hexdigest().encode() + b"\n").hexdigest()
+
+
 def magnitude_model(rows, target):
     """The row of a file, of a name, or the only one."""
     if isinstance(target, Path):
-        return next((r for r in rows if any(same(v, target) for _, v in walk(r))), None)
+        digest = magnitude_hash(target)
+        for row in rows:
+            for _, value in walk(row):
+                found = re.fullmatch(r"local:[^:]+:([0-9a-f]{12,64})", value) if isinstance(value, str) else None
+                if found and digest.startswith(found[1]):
+                    return row
+        return None
     names = ", ".join(clean(r["modelId"], 60) for r in rows[:8])
     if target:
         found = next((r for r in rows if r["modelId"].lower() == target.lower()), None)
@@ -414,8 +435,17 @@ def magnitude_ready(command, target, env, settings):
     row = magnitude_model([r for r, residency in state if residency], target)
     if not row:
         searching = not ((data.get("preparation") or {}).get("discovery") or {}).get("complete")
-        where = f" Añade su carpeta con magnitude models folders add {target.parent}" if isinstance(target, Path) else ""
-        require(searching, f"Magnitude no encuentra este modelo o no lo admite.{where}")
+        if isinstance(target, Path):
+            refused = next((r for r in data.get("unsupported") or [] if same(r.get("path"), target)), None)
+            if refused:
+                why = "; ".join(" ".join(str(v) for _, v in walk(x)) for x in refused.get("reasons") or [])
+                raise ValueError(f"Magnitude no admite este modelo · {clean(why or refused.get('detail'), 300)}")
+            require(
+                searching,
+                "Magnitude no ha encontrado este archivo. Mira sus modelos con magnitude models list y, si está, "
+                "mídelo con --measure magnitude --served y su identificador",
+            )
+        require(searching, "Magnitude no tiene modelos instalados.")
         return False
     residency = row["acquisitionState"]["residencyState"]
     if residency.get("_tag") == "Failed":
@@ -428,9 +458,8 @@ def magnitude_ready(command, target, env, settings):
             require(not code, "Magnitude no pudo cargarlo · " + tail(err, 1))
         return False
     size = next((v for k, v in walk(row) if k == "contextLength"), None)
-    files = [v for _, v in walk(row) if isinstance(v, str) and v.lower().endswith(".gguf") and Path(v).is_file()]
     settings.update(served=row["modelId"], context=wide(size, "Magnitude"))
-    settings["file"] = str(target) if isinstance(target, Path) else files[0] if len(files) == 1 else None
+    settings["file"] = str(target) if isinstance(target, Path) else None
     return True
 
 

@@ -47,9 +47,10 @@ elif args[0] == "models":
         sys.exit()
     tag = setup.get("tag") or ("Ready" if state.exists() else "Unloaded")
     rows = [dict(modelId=m, servingState=dict(profile=dict(contextLength=setup.get("context", 32768))),
-                 acquisitionState=dict(_tag="External", installation=dict(path=setup["file"]),
+                 acquisitionState=dict(_tag="External", installation=dict(installedBytes=1),
                  residencyState=dict(_tag=tag, failure=dict(message="sin memoria")))) for m in setup["models"]]
-    print(json.dumps(dict(preparation=dict(discovery=dict(complete=True)), models=rows)))
+    print(json.dumps(dict(preparation=dict(discovery=dict(complete=True)), models=rows,
+                          unsupported=setup.get("unsupported", []))))
 elif args[0] in ("serve", "--artifact") or args[0].endswith(".ninfer"):
     (here / "seen.json").write_text(json.dumps(dict(args=args, profile=os.getenv("STRATA_PROFILE"),
         devices=os.getenv("NINFER_DEVICES"))))
@@ -275,21 +276,29 @@ class ExternalTests(unittest.TestCase):
 
     def test_magnitude_loads_a_model_it_found(self):
         weights = tiny(self.root / "toy.gguf")
-        common = dict(health=dict(ok=True), base="/inference", file=str(weights))
+        common = dict(health=dict(ok=True), base="/inference")
+        name = "local:toy-q4_k_m:" + external.magnitude_hash(weights)[:12]
         state = self.launcher.parent / "loaded"
-        for args in ((str(weights),), (), ("--served", "uno")):
-            self.setup(models=["uno"], **common)
+        for args in ((str(weights),), (), ("--served", name)):
+            self.setup(models=[name], **common)
             code, _, err = self.cli(*args, "--measure", "magnitude", "--rounds", "1")
             self.assertEqual((code, err), (0, ""))
             self.stopped()
-            self.assertEqual(state.read_text(), "uno")
+            self.assertEqual(state.read_text(), name)
             state.unlink()
             row = compare.stored()[0][0]
             self.assertEqual(row["settings"], dict(kv=None, context=32768))
-            self.assertEqual(row["weights"]["source"], "confirmados")
+            self.assertEqual(row["weights"]["source"], "confirmados" if args[:1] == (str(weights),) else "desconocidos")
+            for file in compare.store().glob("*.json"):
+                file.unlink()
         other = str(tiny(self.root / "other.gguf", blocks=4))
         for args, values, reason in (
-            ((other,), dict(models=["uno"]), "models folders add"),
+            ((other,), dict(models=[name, "hf:uno/dos"]), "no ha encontrado este archivo"),
+            (
+                (other,),
+                dict(models=[], unsupported=[dict(path=other, reasons=[dict(_tag="TiedOutputHead")])]),
+                "no admite este modelo · TiedOutputHead",
+            ),
             ((), dict(models=["uno", "dos"]), "Elige uno con --served"),
             ((), dict(models=["uno"], tag="Failed"), "sin memoria"),
             ((), dict(models=["uno"], tag="Ready", context=4096), "contexto de 4096"),

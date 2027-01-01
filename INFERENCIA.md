@@ -154,7 +154,7 @@ abierto. Planlock no edita su configuración, aunque cada motor puede actualizar
 **Maya.** Planlock deduce la familia del modelo por el nombre del archivo y su arquitectura. Si no la reconoce, no arranca.
 
 **Magnitude.** Busca solo los modelos de Ollama, LM Studio, llama.cpp y Hugging Face. Para otra carpeta, usa
-`magnitude models folders add CARPETA`. Cierra antes su aplicación, porque solo puede haber una abierta. Usa las opciones
+`magnitude models folders add CARPETA`. Planlock reconoce el archivo por la misma huella que usa Magnitude. Cierra antes su aplicación, porque solo puede haber una abierta. Usa las opciones
 que tengas configuradas y puede actualizarse por su cuenta.
 
 **Capy.** Planlock usa el lanzador que Capy trae para cada modelo y lo elige por el nombre del archivo, así que no lo
