@@ -93,7 +93,7 @@ class CompareTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
+        self.root = Path(tmp.name).resolve()
         for p in (
             patch.dict("os.environ", {"PLANLOCK_HOME": str(self.root), "PLANLOCK_API_KEY": ""}),
             patch.object(compare, "graphics", return_value=[]),
