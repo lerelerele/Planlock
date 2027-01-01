@@ -29,7 +29,7 @@ con `--force-reinstall`.
 ## Probar un modelo
 
 Se admiten rutas a un GGUF de texto de un solo archivo y etiquetas locales exactas.
-Planlock consulta los modelos de Ollama y la carpeta `PLANLOCK_MODELS`.
+Planlock consulta los modelos de Ollama, incluidos los `hf.co/` de Hugging Face, y la carpeta `PLANLOCK_MODELS`.
 El archivo `familia/variante.gguf` se puede pedir como `familia:variante`.
 El inventario indica disponibilidad. La compatibilidad se verifica al cargar.
 Solo `--pull` solicita al cliente local de Ollama que descargue una etiqueta ausente.

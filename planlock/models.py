@@ -13,7 +13,12 @@ ROOT = Path(__file__).resolve().parents[1]
 PILOT = Path(os.environ.get("PLANLOCK_DATA", ROOT.parent / "Planlock-datos")).expanduser() / "E019"
 # The local 20B copy has a chat template compatible with the measured server.
 PILOT_MODELS = {"gpt-oss:20b": "gpt20.gguf", "gpt-oss:120b": "120b/gpt-oss-120b-MXFP4.gguf"}
-ALIAS = re.compile(r"[a-z0-9][a-z0-9_.-]*(?:/[a-z0-9][a-z0-9_.-]*)?(?::[a-z0-9][a-z0-9_.-]*)?", re.I)
+# Ollama keeps the host in the name of the models that it downloads from Hugging Face.
+ALIAS = re.compile(
+    r"(?:(?:hf|huggingface)\.co/(?=[^/]+/))?"
+    r"[a-z0-9][a-z0-9_.-]*(?:/[a-z0-9][a-z0-9_.-]*)?(?::[a-z0-9][a-z0-9_.-]*)?",
+    re.I,
+)
 
 
 def require(ok, message):
@@ -32,10 +37,15 @@ def catalog():
     """Only enumerate paths. Do not query or start a running Ollama service."""
     entries = {}
     ollama = Path(os.environ.get("OLLAMA_MODELS", Path.home() / ".ollama" / "models")).expanduser()
-    top = ollama / "manifests" / "registry.ollama.ai"
-    for manifest in sorted(top.glob("*/*/*")):
-        owner, model, tag = manifest.relative_to(top).parts
-        name = ("" if owner == "library" else owner + "/") + model + ":" + tag
+    top = ollama / "manifests"
+    hosts = ("registry.ollama.ai", "hf.co", "huggingface.co")
+    for manifest in (m for host in hosts for m in sorted((top / host).glob("*/*/*"))):
+        host, owner, model, tag = manifest.relative_to(top).parts
+        name = f"{owner}/{model}:{tag}"
+        if host != hosts[0]:
+            name = f"{host}/{name}"
+        elif owner == "library":
+            name = f"{model}:{tag}"
         if not ALIAS.fullmatch(name):
             continue
         try:

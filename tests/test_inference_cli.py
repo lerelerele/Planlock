@@ -143,6 +143,13 @@ class Offline(unittest.TestCase):
         tag = folder / "test"
         tag.write_text(json.dumps(dict(layers=[layer])))
         self.assertEqual(models.resolve("example:test"), path)
+        for host in ("hf.co", "huggingface.co"):
+            other = top / "manifests" / host / "Someone/Toy-7B-GGUF/Q4_K_M"
+            other.parent.mkdir(parents=True)
+            other.write_bytes(tag.read_bytes())
+            self.assertIn(f"{host}/someone/toy-7b-gguf:q4_k_m", models.catalog())
+            self.assertEqual(models.resolve(f"{host}/Someone/Toy-7B-GGUF:Q4_K_M"), path)
+        self.assertIsNone(models.ALIAS.fullmatch("other.co/someone/toy:q4"))
         tag.write_text(
             json.dumps(dict(layers=[layer, dict(mediaType="application/vnd.ollama.image.adapter")]))
         )
