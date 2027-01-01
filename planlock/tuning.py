@@ -13,7 +13,7 @@ from . import __version__
 from .engine import METRICS, Incompatible, benchmark, serve
 from .hardware import graphics, memory, samples
 from .models import file_id, paths, require
-from .planner import candidates, fits
+from .planner import BATCHES, candidates, fits, widen
 from .workloads import PROFILES
 
 
@@ -204,11 +204,9 @@ def calibrate(exe, host, model, options, log, refresh=False, metric="balanced", 
         plans, "Sin margen de memoria para un reparto seguro. Libera RAM o VRAM o reduce el contexto."
     )
     accepted, failed = [], []
-    wanted = options["limit"]
-    for i, plan in enumerate(plans):
-        if len(accepted) >= wanted:
-            break
-        log(f"Prueba {i + 1} · {plan.label}")
+
+    def attempt(plan):
+        log(f"Prueba {len(accepted) + len(failed) + 1} · {plan.label}")
         try:
             require(enough(plan, host), "Ha disminuido la memoria libre")
             row = measure_plan(exe, host, model, plan, options)
@@ -228,6 +226,29 @@ def calibrate(exe, host, model, options, log, refresh=False, metric="balanced", 
         except (ValueError, OSError, RuntimeError, KeyError, http.client.HTTPException) as exc:
             failed.append(dict(label=plan.label, reason=str(exc)))
             log("  Descartado · " + str(exc))
+            return None
+        return row
+
+    wanted = options["limit"]
+    for plan in plans:
+        if len(accepted) >= wanted:
+            break
+        attempt(plan)
+    # Short questions fit in the smallest batch, so a chat profile has nothing to gain.
+    if accepted and wanted > 1 and wanted_uses != ("chat",):
+        fastest = min(accepted, key=lambda r: score(r, "balanced", profile))
+        base = next(p for p in plans if p.record() == fastest["plan"])
+        for batch in BATCHES[1:]:
+            wide = widen(base, model, options["context"], batch)
+            if not wide or not fits(wide, host):
+                break
+            plans.append(wide)
+            row = attempt(wide)
+            # Keep going only while it clearly helps.
+            gain = 0.02 * len(wanted_uses)
+            if not row or score(row, "balanced", profile) > score(fastest, "balanced", profile) - gain:
+                break
+            fastest = row
     require(accepted, "Ninguna prueba válida. " + (failed[-1]["reason"] if failed else ""))
     require(fingerprint(host, model, options) == key, "Los pesos han cambiado durante la prueba")
     data = dict(

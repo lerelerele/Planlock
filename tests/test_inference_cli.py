@@ -541,6 +541,54 @@ class Offline(unittest.TestCase):
         self.assertEqual(chosen["auto"], chosen["documentos"])
         self.assertEqual(cli.winners(data["results"], "balanced")["chat"], chosen["chat"].record())
 
+    def test_reads_in_larger_batches_while_it_helps(self):
+        model = replace(self.model, step=4 * 300000)
+        speed = {128: 9, 512: 5, 1024: 4.99, 2048: 1}
+
+        def run(host=self.host, fake=lambda e, h, m, p, o: self.sample(p, score=speed[p.batch], names=o["workloads"]), **kw):
+            with (
+                patch.object(tuning, "measure_plan", side_effect=fake) as trials,
+                patch.object(tuning, "memory", return_value=host.ram),
+            ):
+                result = tuning.calibrate(None, host, model, self.opts, lambda s: None, **kw)
+            return result, [c.args[3].batch for c in trials.call_args_list]
+
+        (plan, _, _, _), tried = run()
+        self.assertEqual(tried, [128, 128, 512, 1024])
+        self.assertEqual(plan.batch, 1024)
+        self.assertIn("bloques de 1024", plan.label)
+        self.assertEqual(cli.label(plan.record()), plan.label)
+        # The saved profile is reused, and never trusted with other values.
+        (again, _, _, cached), tried = run()
+        self.assertEqual((again, cached, tried), (plan, True, []))
+        for bad in (dict(batch=999), dict(batch="--api-key"), dict(gpu_need=[1])):
+            saved = planner.candidates(model, self.host, 2048, [dict(plan.record(), **bad)])
+            self.assertEqual({p.batch for p in saved}, {128})
+        self.assertEqual(run(refresh=True, profile="chat")[1], [128, 128])
+        # Without spare memory in the card, or if the answers change, the small batch stays.
+        base = planner.candidates(model, self.host, 2048)[0]
+        full = machine(gpu=base.gpu_need[0] + 100)
+        self.assertEqual(set(run(full, refresh=True)[1]), {128})
+
+        def different(e, h, m, p, o):
+            return self.sample(p, score=speed[p.batch], letter="a" if p.batch == 128 else "b")
+
+        (plan, _, data, _), tried = run(fake=different, refresh=True)
+        self.assertEqual((plan.batch, tried[-1], len(data["discarded"])), (128, 512, 1))
+
+    def test_confirms_the_batch_in_use(self):
+        plan = planner.widen(
+            planner.candidates(self.model, self.host, 2048)[0], replace(self.model, step=4), 2048, 512
+        )
+        log = self.root / "log"
+        text = f"offloaded {plan.layers}/4 layers\nGPU0 model buffer size = 99 MiB\n"
+        log.write_text(text + "llama_context: n_ubatch      = 512\n")
+        self.assertTrue(engine.placement(log, plan))
+        for other in ("", "llama_context: n_ubatch      = 128\n"):
+            log.write_text(text + other)
+            with self.assertRaisesRegex(ValueError, "tamaño de lectura"):
+                engine.placement(log, plan)
+
     def test_a_single_profile_measures_only_its_use(self):
         def fake(exe, host, m, p, opts):
             self.assertEqual(opts["workloads"], ["chat"])

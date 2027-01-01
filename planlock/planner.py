@@ -2,12 +2,14 @@
 
 import math
 import os
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 
 from .models import MIB, require
 
 GPU_MARGIN = 1152
 RAM_MARGIN = 3072
+# Tokens read at once. The first is the frugal default and the rest need spare GPU memory.
+BATCHES = (128, 512, 1024, 2048)
 
 
 @dataclass(frozen=True)
@@ -20,6 +22,7 @@ class Plan:
     ram_need: int
     gpu_need: tuple
     commit_need: int
+    batch: int = BATCHES[0]
 
     @property
     def label(self):
@@ -28,7 +31,7 @@ class Plan:
         device = "+".join(self.devices)
         if self.gpu_cache:
             return f"{device} · expertos {self.gpu_cache}/{self.ram_cache} MiB en GPU/RAM"
-        return f"{device} · {self.layers} capas"
+        return f"{device} · {self.layers} capas" + reading(self.batch)
 
     def record(self):
         return {k: list(v) if isinstance(v, tuple) else v for k, v in asdict(self).items()}
@@ -56,6 +59,31 @@ class Plan:
                 ]
             )
         return args
+
+
+def reading(batch):
+    return "" if batch == BATCHES[0] else f" · lectura en bloques de {batch}"
+
+
+def widen(plan, model, context, batch):
+    """The same placement reading more tokens at once, or None when its cost is not known."""
+    if (
+        batch not in BATCHES[1:]
+        or batch > context
+        or not model.step
+        or not plan.devices
+        or plan.gpu_cache
+        or plan.batch != BATCHES[0]
+    ):
+        return None
+    extra = math.ceil((batch - plan.batch) * (model.step + 8 * context) / MIB)
+    return replace(
+        plan,
+        batch=batch,
+        gpu_need=tuple(n + extra for n in plan.gpu_need),
+        ram_need=plan.ram_need + extra,
+        commit_need=plan.commit_need + extra,
+    )
 
 
 def fits(plan, host):
@@ -186,6 +214,11 @@ def candidates(model, host, context, prior=()):
     if len(alternatives) < 2 or prior:
         ram = full + kv + RAM_MARGIN + 768
         add(Plan(0, (), (), 0, 0, ram, (), ram))
+    for record in prior:
+        for p in list(alternatives):
+            wide = widen(p, model, context, record.get("batch"))
+            if wide and wide.record() == record:
+                add(wide)
     return alternatives
 
 

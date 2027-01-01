@@ -16,7 +16,7 @@ from .engine import serve
 from .hardware import locate, probe
 from .integrity import check_precision, precision, verify
 from .models import catalog, inspect, require, resolve
-from .planner import candidates
+from .planner import BATCHES, candidates, reading
 from .provision import pull, setup
 from .tuning import calibrate, differences, enough, fingerprint, reserve, score
 from .workloads import PROFILES
@@ -137,7 +137,8 @@ def label(plan):
     name = "+".join(plan["devices"]) or "CPU"
     if plan["gpu_cache"]:
         return name + f" · caché GPU/RAM {plan['gpu_cache']}/{plan['ram_cache']} MiB"
-    return name + (f" · {plan['layers']} capas" if plan["layers"] else "")
+    name += f" · {plan['layers']} capas" if plan["layers"] else ""
+    return name + reading(plan.get("batch", BATCHES[0]))
 
 
 def winners(results, metric):

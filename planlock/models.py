@@ -136,6 +136,7 @@ class Model:
     kv_heads: tuple = ()
     types: tuple = ()  # (tensor type code, bytes)
     tied: int = 0  # Word table that the engine copies to the GPU when there is no separate output.
+    step: int = 0  # Upper bound of the working memory for each token read at once, in bytes.
 
     @property
     def weights(self):
@@ -172,6 +173,7 @@ def inspect(path):
         rope_offset = 0
         kv_heads = ()
         rows = {}
+        vocabulary = 0
         for _ in range(fields):
             key, t = string(), number("I")
             if t in _SCALAR:
@@ -183,6 +185,8 @@ def inspect(path):
                     skip(number("Q"))
             elif t == 9:
                 typ, n = number("I"), number("Q")
+                if key == "tokenizer.ggml.tokens":
+                    vocabulary = n
                 if key == "qwen35.rope.dimension_sections" and typ == 5 and n == 3:
                     pos = f.tell()
                     if [number("i") for _ in range(3)] == [11, 11, 10]:
@@ -290,6 +294,7 @@ def inspect(path):
         kv_heads,
         tuple(sorted(types.items())),
         words,
+        4 * (vocabulary + 16 * prop("embedding_length")) if vocabulary else 0,
     )
 
 

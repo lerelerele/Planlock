@@ -17,6 +17,7 @@ from pathlib import Path
 
 from .hardware import graphics, memory, samples, server_env
 from .models import require
+from .planner import BATCHES
 from .workloads import message
 
 
@@ -61,6 +62,11 @@ def placement(log, plan):
     matches = re.findall(r"offloaded (\d+)/(\d+) layers", text)
     layers = int(matches[-1][0]) if matches else 0
     require(layers == plan.layers, f"El motor indica {layers} en lugar de {plan.layers} capas en GPU")
+    found = re.findall(r"n_ubatch\s*=\s*(\d+)", text)
+    require(
+        plan.batch == BATCHES[0] or (found and int(found[-1]) == plan.batch),
+        "El motor no confirmó el tamaño de lectura",
+    )
     buffers = {}
     for d, n in re.findall(r"(\S+) model buffer size\s*=\s*([\d.]+) MiB", text):
         buffers[d] = round(buffers.get(d, 0) + float(n), 2)
@@ -254,9 +260,9 @@ def serve(exe, model, host, plan, ctx, counters=False):
         "-lv",
         "4",
         "-b",
-        "128",
+        str(plan.batch),
         "-ub",
-        "128",
+        str(plan.batch),
         "-t",
         str(min(8, host.cores)),
         "-tb",

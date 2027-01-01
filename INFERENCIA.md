@@ -54,6 +54,10 @@ Calcula el espacio para pesos, contexto y márgenes de memoria. Por defecto comp
 Confirma las capas y los búferes que declara el motor. En GPT-OSS y en los Qwen MoE también prueba la caché de
 expertos en GPU y RAM con lectura directa de disco. El tamaño de un archivo mapeado puede superar la RAM residente.
 
+El motor empieza leyendo la entrada en bloques de 128 tokens para ahorrar memoria. Con el reparto más rápido por
+capas prueba después bloques de 512, 1024 y 2048, si caben en la GPU, y para cuando dejan de mejorar. Así contesta
+antes con textos largos. No lo hace con `--profile chat`, `--limit 1`, la caché de expertos ni solo con CPU.
+
 En los Qwen MoE la caché de GPU usa la VRAM libre, hasta el 80 % de los expertos. La de RAM intenta guardar el
 resto, hasta 12 GiB, y lo que no cabe se lee del disco. GPT-OSS conserva los tamaños medidos en E0.19. Por
 defecto se miden dos repartos, uno por capas y otro con caché. Con `--limit 3` se prueba también una caché menor.
@@ -192,8 +196,7 @@ indica qué archivo ha cargado y `declarados` si solo lo indicas tú. Planlock s
 de la conversación en los motores que arranca él. Tres preguntas con respuesta única descubren fallos graves, pero no
 miden la calidad del modelo.
 
-El motor de Planlock lee la entrada en lotes de 128 tokens para ahorrar memoria, lo que puede perjudicarle con
-textos largos. Para comparar otra configuración de llama.cpp, arranca tu propio `llama-server` y mídelo por su URL.
+Para comparar otra configuración de llama.cpp, arranca tu propio `llama-server` y mídelo por su URL.
 
 El comparador se ha probado con llama.cpp en CPU. El arranque y el cierre de PolyStrata, Strata y Basalt se han
 probado en Linux con sus servidores reales, pero con motores simulados. Eso comprueba el control y no la velocidad. En
