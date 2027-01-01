@@ -87,6 +87,38 @@ Revisa el modelo, la CPU, la RAM total, las GPU, los controladores detectados, e
 de prueba antes de reutilizarlos. Vuelve a comprobar la memoria libre antes de cargar.
 Los perfiles contienen medidas y huellas de las respuestas de control. Las conversaciones se mantienen fuera del perfil.
 
+## Comparar motores
+
+Planlock puede medir con las mismas pruebas y el mismo reloj cualquier motor local que ofrezca la API de chat de
+OpenAI con respuesta en directo. Dos motores no suelen caber a la vez en la GPU, así que se miden de uno en uno.
+
+| Comando | Resultado |
+|---|---|
+| `planlock qwen3:30b --measure llama.cpp` | Mide el motor de Planlock con su mejor reparto. |
+| `planlock --measure polystrata=http://127.0.0.1:8080` | Mide un motor que ya has arrancado tú. |
+| `planlock --compare` | Muestra juntas las mediciones de este equipo. |
+
+Cierra cada motor antes de medir el siguiente. Si el motor ofrece varios modelos, elige con `--served`. Si pide
+clave, ponla en la variable `PLANLOCK_API_KEY`. Con `--note "KV Q8"` guardas una condición junto a la medición.
+Solo se aceptan direcciones de este equipo. Planlock no arranca ni detiene los motores externos.
+
+Cada uso envía el mismo texto a todos, precedido de un código aleatorio para que no reutilicen una entrada
+anterior. El código usa 8.000 caracteres y los documentos 16.000, de modo que el motor necesita un contexto de
+8.192 tokens o más. El total se calcula para la misma cantidad de tokens aunque un motor termine antes.
+La velocidad sale del reloj de Planlock. Solo el número de tokens procede del motor.
+
+Hay ganador entre motores cuando usan los mismos pesos, la diferencia supera el 5 % y todas sus rondas son más
+rápidas. Si los pesos son distintos o desconocidos, la tabla lo advierte. Los pesos son `confirmados` si el motor
+indica qué archivo ha cargado y `declarados` si solo lo indicas tú. Planlock no detecta si un motor reduce la
+precisión de la memoria de la conversación. Tres preguntas con respuesta única descubren fallos graves, pero no
+miden la calidad del modelo.
+
+El motor de Planlock lee la entrada en lotes de 128 tokens para ahorrar memoria, lo que puede perjudicarle con
+textos largos. Para comparar otra configuración de llama.cpp, arranca tu propio `llama-server` y mídelo por su URL.
+
+El comparador se ha probado con llama.cpp en CPU y con el servidor de PolyStrata usando su motor simulado, que
+comprueba la API y no la velocidad. Strata y Basalt no se han probado.
+
 ## Alcance de esta versión
 
 La prueba física de inferencia se hizo en Windows con una RTX 5080. La caché de expertos de Qwen se ha probado con

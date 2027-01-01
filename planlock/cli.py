@@ -9,7 +9,7 @@ import subprocess
 import sys
 import time
 
-from . import __version__
+from . import __version__, compare
 from .compat import adapt
 from .engine import serve
 from .hardware import locate, probe
@@ -40,6 +40,14 @@ def parser():
     )
     mode.add_argument("--ask", metavar="TEXTO", help="Ejecutar una consulta y salir")
     mode.add_argument("--run", action="store_true", help="Abrir el chat sin pedir confirmación")
+    mode.add_argument(
+        "--measure",
+        metavar="MOTOR[=URL]",
+        help="Medir un motor ya arrancado en este equipo, o el de Planlock si no hay URL, y guardarlo",
+    )
+    mode.add_argument("--compare", action="store_true", help="Comparar los motores medidos")
+    p.add_argument("--served", metavar="ID", help="Modelo a medir si el motor ofrece varios")
+    p.add_argument("--note", metavar="TEXTO", help="Condición que guardar con la medición")
     p.add_argument(
         "--pull",
         action="store_true",
@@ -64,9 +72,8 @@ def parser():
     p.add_argument(
         "--rounds",
         type=int,
-        default=2,
         choices=range(1, 11),
-        help="Repeticiones de cada uso por reparto",
+        help="Repeticiones de cada uso (2 por reparto, 3 al medir un motor)",
     )
     p.add_argument(
         "--tokens",
@@ -213,6 +220,17 @@ def render(result):
         print(f"Descartados · {len(result['discarded'])}")
 
 
+def measure(name, end, model, origin, args, log):
+    log(f"Midiendo {name} · {compare.clean(model, 120)}")
+    result = compare.run(end, args.rounds or 3, log)
+    row = compare.keep(name, model, origin, args.rounds or 3, args.note, result)
+    if args.json:
+        print(json.dumps(row, ensure_ascii=False, allow_nan=False))
+    else:
+        log("Medición guardada. Cierra ese motor antes de medir otro y usa --compare para ver la tabla.")
+    return 0
+
+
 def main(argv=None):
     p = parser()
     args = p.parse_args(argv)
@@ -230,6 +248,16 @@ def main(argv=None):
             p.error("--sha256 requiere un modelo y no se comprueba en la vista previa")
     if args.ask is not None and not args.ask.strip():
         p.error("Escribe una pregunta")
+    engine, _, url = (args.measure or "").partition("=")
+    if args.measure is not None:
+        if not compare.NAME.fullmatch(engine):
+            p.error("--measure requiere un nombre corto, como polystrata=http://127.0.0.1:8080")
+        if not url and not args.model:
+            p.error("Indica la URL del motor o un modelo para medir el motor de Planlock")
+        if url and args.pull:
+            p.error("--pull no se usa al medir un motor externo")
+    if (args.served or args.note) and not args.measure or args.served and not url:
+        p.error("--served y --note acompañan a --measure")
     interactive = sys.stdin.isatty() and not args.json
 
     def log(msg):
@@ -238,12 +266,20 @@ def main(argv=None):
 
     lock = None
     try:
-        if not (args.list or args.plan) and (args.model or args.setup):
+        if not (args.list or args.plan or args.compare) and (args.model or args.setup or args.measure):
             lock = reserve()
         if args.setup:
             exe = setup()
             print(json.dumps({"engine": str(exe)}) if args.json else f"Motor disponible · {exe}")
             return 0
+        if args.compare:
+            compare.show(*compare.stored(), args.json)
+            return 0
+        if url:
+            end = compare.Endpoint(url, os.environ.get("PLANLOCK_API_KEY"))
+            served = end.choose(args.served)
+            origin = compare.weights(args.model, end.weights_path(), log)
+            return measure(engine, end, served, origin, args, log)
         if args.list or not args.model:
             inventory(args.json)
             return 0
@@ -306,15 +342,28 @@ def main(argv=None):
             return 0 if plans else 2
         checked = verify(model, log, expected=args.sha256)
         model = adapt(model, host, log)
+        if args.measure:
+            args.context = max(args.context, compare.CONTEXT)
         options = dict(
             context=args.context,
-            rounds=args.rounds,
+            rounds=args.rounds or 2,
             tokens=args.tokens,
             limit=args.limit,
         )
         plan, row, data, cached = calibrate(
             exe, host, model, options, log, args.refresh, args.metric, args.profile
         )
+        if args.measure:
+            log(f"Reparto · {plan.label}")
+            with serve(exe, model, host, plan, args.context) as session:
+                end = compare.Endpoint(
+                    f"http://127.0.0.1:{session.port}", session.headers["Authorization"][7:]
+                )
+                end.choose()
+                origin = dict(
+                    sha256=checked["sha256"], precision=kinds, file=compare.label(path, args.model), source="confirmados"
+                )
+                return measure(engine, end, args.model, origin, args, log)
         result = dict(
             data,
             system=overview,
