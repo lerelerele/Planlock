@@ -489,6 +489,28 @@ class ExternalTests(unittest.TestCase):
         ):
             self.assertEqual(external.found(), ["seppia", "polystrata", "magnitude"])
 
+    def test_magnitude_waits_until_it_has_looked_everywhere(self):
+        def row(name):
+            return dict(modelId=name, acquisitionState=dict(residencyState=dict(_tag="Ready")), contextLength=32768)
+
+        def ready(target, complete, *names):
+            data = dict(preparation=dict(discovery=dict(complete=complete)), models=[row(n) for n in names])
+            settings = {}
+            with patch.object(external, "ask", return_value=(0, json.dumps(data), "")):
+                done = external.magnitude_ready(["x"], target, {}, settings, print)
+            return done and settings["served"]
+
+        self.assertFalse(ready("dos", False, "uno"))
+        self.assertEqual(ready("dos", False, "uno", "dos"), "dos")
+        with self.assertRaisesRegex(ValueError, "no tiene ese modelo"):
+            ready("dos", True, "uno")
+        # Without a name, the only one so far may not be the only one.
+        self.assertFalse(ready("", False, "uno"))
+        self.assertFalse(ready("", False, "uno", "dos"))
+        self.assertEqual(ready("", True, "uno"), "uno")
+        with self.assertRaisesRegex(ValueError, "varios modelos"):
+            ready("", True, "uno", "dos")
+
     def test_failures_are_explained(self):
         weights = str(tiny(self.root / "toy.gguf"))
         cases = (

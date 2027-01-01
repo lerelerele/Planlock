@@ -425,8 +425,8 @@ def magnitude_hash(path):
     return hashlib.sha256(digest.hexdigest().encode() + b"\n").hexdigest()
 
 
-def magnitude_model(rows, target):
-    """The row of a file, of a name, or the only one."""
+def magnitude_model(rows, target, searching=False):
+    """The row of a file, of a name, or the only one. None while it may still appear."""
     if isinstance(target, Path):
         digest = magnitude_hash(target)
         for row in rows:
@@ -438,8 +438,11 @@ def magnitude_model(rows, target):
     names = ", ".join(clean(r["modelId"], 60) for r in rows[:8])
     if target:
         found = next((r for r in rows if r["modelId"].lower() == target.lower()), None)
-        require(found or not rows, f"Magnitude no tiene ese modelo. Instalados: {names}")
+        require(found or searching or not rows, f"Magnitude no tiene ese modelo. Instalados: {names}")
         return found
+    if searching:
+        # Another model may appear, and then there would be a choice to make.
+        return None
     require(len(rows) < 2, f"Magnitude tiene varios modelos. Elige uno con --served: {names}")
     return rows[0] if rows else None
 
@@ -470,9 +473,9 @@ def magnitude_ready(command, target, env, settings, log):
     data = document(out, "Magnitude")
     require("preparation" in data, "Versión de Magnitude no reconocida. Actualízala.")
     state = [(r, (r.get("acquisitionState") or {}).get("residencyState")) for r in data.get("models") or []]
-    row = magnitude_model([r for r, residency in state if residency], target)
+    searching = not ((data.get("preparation") or {}).get("discovery") or {}).get("complete")
+    row = magnitude_model([r for r, residency in state if residency], target, searching)
     if not row:
-        searching = not ((data.get("preparation") or {}).get("discovery") or {}).get("complete")
         if isinstance(target, Path):
             refused = next((r for r in data.get("unsupported") or [] if same(r.get("path"), target)), None)
             if refused:

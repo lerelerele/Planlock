@@ -83,7 +83,12 @@ def parser():
         help="Tokens generados por prueba (48 en chat y código, 24 en documentos)",
     )
     p.add_argument(
-        "--limit", type=int, default=2, choices=range(1, 7), help="Máximo de repartos válidos a medir"
+        "--limit",
+        type=int,
+        default=2,
+        choices=range(1, 7),
+        help="Máximo de repartos válidos a medir (2). Con 2 o más se prueban después hasta tres tamaños de "
+        "lectura, cada uno con su carga. Con 1 solo se mide un reparto",
     )
     p.add_argument(
         "--metric",

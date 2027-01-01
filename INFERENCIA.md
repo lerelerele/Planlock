@@ -56,7 +56,8 @@ expertos en GPU y RAM con lectura directa de disco. El tamaño de un archivo map
 
 El motor empieza leyendo la entrada en bloques de 128 tokens para ahorrar memoria. Con el reparto más rápido por
 capas prueba después bloques de 512, 1024 y 2048, si caben en la GPU, y se queda con el más rápido. Así contesta
-antes con textos largos. No lo hace con `--profile chat`, `--limit 1`, la caché de expertos ni solo con CPU.
+antes con textos largos. Por defecto son hasta cinco cargas: dos repartos y tres tamaños de lectura. No prueba los
+tamaños con `--profile chat`, con `--limit 1`, con la caché de expertos ni solo con CPU.
 
 En los Qwen MoE la caché de GPU usa la VRAM libre, hasta el 80 % de los expertos. La de RAM intenta guardar el
 resto, hasta 12 GiB, y lo que no cabe se lee del disco. GPT-OSS conserva los tamaños medidos en E0.19. Por
