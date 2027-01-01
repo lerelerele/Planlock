@@ -82,6 +82,23 @@ def placement(log, plan):
     return observed
 
 
+def cache_use(text):
+    """Counters the engine prints when it releases the context. None if it has not printed them."""
+    lines = re.findall(r"llama_moe_cache: (.+)", text)
+    if not lines:
+        return None
+    use = dict(hits=0, misses=0, ram_hits=0, disk_reads=0, disk_mib=0.0)
+    for line in lines:
+        found = re.match(r"ubatch\s+(?:<=|>) 8: hits = (\d+), misses = (\d+)", line)
+        if found:
+            use["hits"] += int(found[1])
+            use["misses"] += int(found[2])
+        found = re.search(r"host hits = (\d+), .*reads = (\d+), read = ([\d.]+) MiB", line)
+        if found:
+            use.update(ram_hits=int(found[1]), disk_reads=int(found[2]), disk_mib=float(found[3]))
+    return use
+
+
 class Session:
     def __init__(self, port, key):
         self.port = port
@@ -207,7 +224,8 @@ class Session:
 
 
 @contextlib.contextmanager
-def serve(exe, model, host, plan, ctx):
+def serve(exe, model, host, plan, ctx, counters=False):
+    """With counters, an idle engine releases its context and reports how the cache was used."""
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
@@ -243,6 +261,9 @@ def serve(exe, model, host, plan, ctx):
     ]
     if "--cache-ram" in host.options:
         args += ["--cache-ram", "0"]
+    counters = counters and bool(plan.gpu_cache) and "--sleep-idle-seconds" in host.options
+    if counters:
+        args += ["--sleep-idle-seconds", str(IDLE)]
     env = dict(server_env(), LLAMA_API_KEY=key)
     if plan.gpu_cache:
         env["LLAMA_MOE_CACHE_DIRECT_IO"] = "1"
@@ -264,24 +285,23 @@ def serve(exe, model, host, plan, ctx):
                 watch.thread.start()
                 while not session.ready():
                     if proc.poll() is not None:
+                        text = log.read_text(encoding="utf-8", errors="replace")
                         reason = re.search(
-                            r"key ([\w.]+) has wrong array length; expected (\d+), got (\d+)",
-                            log.read_text(encoding="utf-8", errors="replace"),
+                            r"key ([\w.]+) has wrong array length; expected (\d+), got (\d+)", text
                         )
                         if reason:
                             raise Incompatible(
                                 f"GGUF incompatible con el motor: {reason[1]} contiene "
                                 f"{reason[3]} valores y el motor requiere {reason[2]}."
                             )
-                        raise RuntimeError(
-                            f"El motor terminó durante la carga (código {proc.returncode})"
-                        )
+                        raise load_error(text, proc.returncode)
                     if time.monotonic() - start > 360:
                         raise TimeoutError("Tiempo de carga agotado")
                     time.sleep(0.25)
                 session.load_s = round(time.monotonic() - start, 3)
                 session.placement = placement(log, plan)
                 session.watch = watch
+                session.log = log if counters else None
                 yield session
             finally:
                 watch.stop.set()
@@ -301,6 +321,20 @@ class Incompatible(ValueError):
     """A different memory split cannot repair a model format mismatch."""
 
 
+def load_error(text, code):
+    """Explain a failed load with the engine's own words. Only format problems end the search."""
+    found = re.search(r"error loading model: (.+)", text)
+    if not found:
+        return RuntimeError(f"El motor terminó durante la carga (código {code})")
+    detail = found[1].strip()[:300]
+    if re.search(r"\btensor\b|\bkey\b|architecture|re-convert|hyperparameters|vocab", detail) and not (
+        re.search(r"alloc|memory|buffer", detail)
+    ):
+        return Incompatible("El motor no admite este archivo: " + detail)
+    return RuntimeError("El motor no pudo cargar el modelo: " + detail)
+
+
+IDLE = 3
 METRICS = ("first_ms", "wall_ms", "prompt_tps", "decode_tps")
 
 
@@ -316,9 +350,19 @@ def benchmark(session, options):
         uses[name] = dict(
             rows=rows, median={k: round(statistics.median(r[k] for r in rows), 3) for k in METRICS}
         )
+    use = None
+    limit = time.monotonic() + IDLE + 40
+    while session.log and use is None and time.monotonic() < limit:
+        time.sleep(0.5)
+        use = cache_use(session.log.read_text(encoding="utf-8", errors="replace"))
+    require(
+        use is None or use["hits"] + use["misses"] > 0,
+        "El motor reservó la caché de expertos, pero no la utilizó",
+    )
     return dict(
         load_s=session.load_s,
         placement=session.placement,
+        cache_use=use,
         control=control,
         workloads=uses,
         minimum_free_mib=dict(session.watch.low),

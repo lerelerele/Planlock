@@ -197,6 +197,15 @@ def render(result):
             f"Caché de expertos · GPU {obs['gpu_cache_mib'] / 1024:.2f} GiB · RAM "
             f"{obs['ram_cache_mib'] / 1024:.2f} GiB · lectura directa de disco"
         )
+        use = result["cache_use"]
+        if use:
+            total = use["hits"] + use["misses"]
+            print(
+                f"Uso de la caché en la prueba · {100 * use['hits'] / total:.1f} % de expertos ya en GPU · "
+                f"{use['ram_hits']} recuperados de RAM · {use['disk_mib'] / 1024:.2f} GiB leídos del disco"
+            )
+        else:
+            print("El motor no informó de los aciertos de la caché. Su uso no está comprobado.")
     show_integrity(result["integrity"])
     if len(result["results"]) == 1:
         print("Un solo reparto válido. No se ha demostrado ventaja sobre otra configuración.")
@@ -313,6 +322,7 @@ def main(argv=None):
             selected=plan.record(),
             label=plan.label,
             observed=row["placement"],
+            cache_use=row.get("cache_use"),
             profile=args.profile,
             metric=args.metric,
             fastest=winners(data["results"], args.metric),

@@ -175,7 +175,7 @@ def measure_plan(exe, host, model, plan, options):
     mapping = host.monitored(plan.devices)
     if mapping:
         before.update({f"gpu{i}": g[3] for i, g in samples(host, mapping, graphics()).items()})
-    with serve(exe, model, host, plan, options["context"]) as session:
+    with serve(exe, model, host, plan, options["context"], counters=True) as session:
         metrics = benchmark(session, options)
     cost = {k: max(0, v - metrics["minimum_free_mib"].get(k, v)) for k, v in before.items()}
     return dict(plan=plan.record(), cost_mib=cost, **metrics)

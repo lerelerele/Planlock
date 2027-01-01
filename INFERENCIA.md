@@ -38,8 +38,20 @@ Pulsa Intro en una línea vacía para salir. En una terminal sin entrada interac
 ## Cómo elige
 
 Calcula el espacio para pesos, contexto y márgenes de memoria. Por defecto compara hasta dos repartos válidos.
-Confirma las capas y los búferes que declara el motor. En GPT-OSS compatible también prueba la caché de
+Confirma las capas y los búferes que declara el motor. En GPT-OSS y en los Qwen MoE también prueba la caché de
 expertos en GPU y RAM con lectura directa de disco. El tamaño de un archivo mapeado puede superar la RAM residente.
+
+En los Qwen MoE la caché de GPU usa la VRAM libre, hasta el 80 % de los expertos. La de RAM intenta guardar el
+resto, hasta 12 GiB, y lo que no cabe se lee del disco. GPT-OSS conserva los tamaños medidos en E0.19. Por
+defecto se miden dos repartos, uno por capas y otro con caché. Con `--limit 3` se prueba también una caché menor.
+
+Tras medir un reparto con caché, Planlock espera a que el motor publique sus contadores. Muestra los expertos que
+ya estaban en la GPU, los recuperados de la RAM y lo leído del disco. Si el motor reservó la caché y no la usó,
+descarta ese reparto.
+
+Los expertos pueden estar en NVFP4 o combinar precisiones entre capas. Un GGUF en NVFP4 convertido con una
+versión antigua puede carecer de sus factores de escala. En ese caso el motor lo rechaza y hay que convertirlo de
+nuevo. Los archivos Qwen3.5 MoE exportados por Ollama no se han probado.
 
 Con cada reparto ya cargado hace dos continuaciones numéricas de control y mide tres usos.
 
@@ -77,7 +89,9 @@ Los perfiles contienen medidas y huellas de las respuestas de control. Las conve
 
 ## Alcance de esta versión
 
-La prueba física de inferencia se hizo en Windows con una RTX 5080. El reparto entre varias GPU es experimental.
+La prueba física de inferencia se hizo en Windows con una RTX 5080. La caché de expertos de Qwen se ha probado con
+modelos sintéticos `qwen3moe` y un Vulkan por software, que confirma la carga y la
+reserva de memoria. Ese Vulkan no llega a consultar la caché, ni siquiera en MXFP4. Falta probarla con Qwen en una GPU real. El reparto entre varias GPU es experimental.
 Falta validarlo en servidores y en DGX Spark. Esta versión se limita a texto GGUF compatible con el motor.
 Para una exportación concreta de Qwen3.5 crea una copia de texto sin visión ni MTP, comprueba los bytes de los
 tensores conservados y deja el original intacto. Reserva espacio adicional equivalente al archivo de origen.

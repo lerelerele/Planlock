@@ -522,3 +522,93 @@ class Offline(unittest.TestCase):
         ):
             self.assertEqual(cli.main([str(self.model.path), "--verify", "--json"]), 0)
         self.assertEqual(json.loads(capture.getvalue())["precision"], {"F32": 100})
+
+    def qwen(self, arch="qwen35moe", experts=16896, other=2560, active=8):
+        M = models.MIB
+        size = (experts + other) * M
+        return replace(
+            self.model,
+            arch=arch,
+            size=size + self.model.head,
+            layers=(size // 40,) * 40,
+            output=0,
+            expert_bytes=experts * M,
+            experts=256,
+            active=active,
+        )
+
+    def test_qwen_moe_uses_the_three_memory_levels(self):
+        def caches(model, **kw):
+            plans = planner.candidates(model, machine(**kw), 2048)
+            return [(p.gpu_cache, p.ram_cache) for p in plans if p.gpu_cache]
+
+        for arch in ("qwen2moe", "qwen3moe", "qwen3next", "qwen35moe", "qwen4exp"):
+            first, second = caches(self.qwen(arch))
+            # Together both levels hold every expert when there is room for them.
+            self.assertGreaterEqual(sum(first), 16896)
+            self.assertLess(sum(second), sum(first))
+        # Less free RAM leaves more experts on disk instead of discarding the cache.
+        self.assertLess(caches(self.qwen(), ram=10000)[0][1], first[1])
+        # A much larger model keeps the RAM limit.
+        self.assertEqual(caches(self.qwen(experts=200000))[0][1], 12288)
+        for other in (
+            self.qwen(arch="llama"),
+            self.qwen(arch="qwen3", experts=0),
+            self.qwen(active=0),
+        ):
+            self.assertEqual(caches(other), [])
+
+    def test_gpt_oss_keeps_its_measured_caches(self):
+        def sizes(experts, count):
+            m = replace(self.qwen("gpt-oss", experts=experts), experts=count, active=4)
+            full = m.weights // models.MIB
+            return planner.cache_sizes(m, planner.autocap(m), full)
+
+        self.assertEqual(sizes(58000, 128), ((10240, 12288), (9216, 6144)))
+        self.assertEqual(sizes(10800, 32), ((6144, 2048), (5120, 1024)))
+
+    def test_load_failures_are_explained(self):
+        text = (
+            "0.1 E llama_model_load: error loading model: tensor 'blk.0.ffn_gate_exps.weight' of type "
+            "nvfp4 requires a weight scale, but it is missing; re-convert the model\n"
+        )
+        error = engine.load_error(text, 1)
+        self.assertIsInstance(error, engine.Incompatible)
+        self.assertIn("re-convert", str(error))
+        memory = engine.load_error("error loading model: unable to allocate Vulkan0 buffer\n", 1)
+        self.assertNotIsInstance(memory, engine.Incompatible)
+        self.assertIn("código 7", str(engine.load_error("", 7)))
+
+    def test_cache_counters(self):
+        loaded = "I llama_moe_cache: direct I/O: 2041.88 MiB read\n"
+        used = (
+            "I llama_moe_cache: ubatch <= 8: hits = 900, misses = 100 (0 on the CPU), hit rate = 90.00%, "
+            "uploaded = 1.00 MiB\n"
+            "I llama_moe_cache: ubatch  > 8: hits = 50, misses = 50 (0 on the CPU), hit rate = 50.00%, "
+            "uploaded = 1.00 MiB\n"
+            "I llama_moe_cache: device misses: host hits = 120, host misses = 30, fallback experts = 0, "
+            "host hit rate = 80.00%; disk: reads = 30, read = 512.50 MiB\n"
+        )
+        self.assertIsNone(engine.cache_use("MoE cache size = 2048.00 MiB"))
+        self.assertEqual(engine.cache_use(loaded)["hits"], 0)
+        self.assertEqual(
+            engine.cache_use(loaded + used),
+            dict(hits=950, misses=150, ram_hits=120, disk_reads=30, disk_mib=512.5),
+        )
+        log = self.root / "log"
+        session = engine.Session(1, "dummy")
+        session.load_s, session.placement, session.log = 1, {}, log
+        session.watch = type("Watch", (), dict(low={}))()
+        options = dict(self.opts, workloads=["chat"])
+        row = dict(self.sample(planner.candidates(self.model, self.host, 2048)[0]))
+        answer = row["workloads"]["chat"]["rows"][0]
+        with patch.object(session, "complete", return_value=answer), patch.object(
+            session, "call", return_value=dict(tokens=[1], prompt="x")
+        ):
+            log.write_text(loaded)
+            with self.assertRaisesRegex(ValueError, "no la utilizó"):
+                engine.benchmark(session, options)
+            log.write_text(loaded + used)
+            self.assertEqual(engine.benchmark(session, options)["cache_use"]["hits"], 950)
+            session.log = None
+            self.assertIsNone(engine.benchmark(session, options)["cache_use"])
