@@ -1,6 +1,7 @@
 """One local command from model lookup to a measured interactive session."""
 
 import argparse
+import contextlib
 import http.client
 import json
 import os
@@ -43,7 +44,8 @@ def parser():
     mode.add_argument(
         "--measure",
         metavar="MOTOR[=URL]",
-        help="Medir un motor ya arrancado en este equipo. Sin URL, Planlock arranca y detiene llama.cpp, polystrata, strata o basalt",
+        help="Medir un motor ya arrancado en este equipo. Sin URL, Planlock arranca y detiene llama.cpp, polystrata, strata, basalt, "
+        "seppia, maya, magnitude, capy, ninfer o adamant",
     )
     mode.add_argument("--compare", action="store_true", help="Comparar los motores medidos")
     p.add_argument("--served", metavar="ID", help="Modelo a medir si el motor ofrece varios")
@@ -223,7 +225,7 @@ def render(result):
 def measure(name, end, model, origin, args, log, settings=None):
     log(f"Midiendo {name} · {compare.clean(model, 120)}")
     result = compare.run(end, args.rounds or 3, log)
-    settings = {k: v for k, v in settings.items() if k != "file"} if settings else None
+    settings = {k: v for k, v in settings.items() if k not in ("file", "served")} if settings else None
     row = compare.keep(name, model, origin, args.rounds or 3, args.note, result, settings)
     if args.json:
         print(json.dumps(row, ensure_ascii=False, allow_nan=False))
@@ -253,7 +255,7 @@ def main(argv=None):
     if args.ask is not None and not args.ask.strip():
         p.error("Escribe una pregunta")
     engine, _, url = (args.measure or "").partition("=")
-    managed = False
+    managed, packed = False, None
     if args.measure is not None:
         if not compare.NAME.fullmatch(engine):
             p.error("--measure requiere un nombre corto, como polystrata=http://127.0.0.1:8080")
@@ -265,8 +267,12 @@ def main(argv=None):
             p.error("Indica un modelo para medir el motor de Planlock")
         if managed and args.served and args.model:
             p.error("--served elige un modelo ya instalado en ese motor. No indiques otro modelo")
-        if managed and engine.lower() == "basalt" and (not args.model or args.sha256 or args.pull):
-            p.error("Basalt necesita la ruta de un archivo .basalt, sin --pull ni --sha256")
+        packed = external.FORMATS.get(engine.lower()) if managed else None
+        if packed and (not args.model or args.sha256 or args.pull):
+            title = external.NAMES[engine.lower()]
+            p.error(f"{title} necesita la ruta de un archivo {packed[0]}, sin --pull ni --sha256")
+        if managed and not args.model and engine.lower() not in ("polystrata", *external.ADDED):
+            p.error("Indica un modelo para medir ese motor")
         if url and args.pull:
             p.error("--pull no se usa al medir un motor externo")
     if (args.served or args.note) and not args.measure or args.served and not (url or managed):
@@ -296,13 +302,13 @@ def main(argv=None):
         if managed and not args.model:
             name = external.choose(engine.lower(), args.served)
             with external.serve(engine.lower(), name, log) as (end, settings):
-                served = end.choose()
+                served = end.choose(settings.get("served"))
                 origin = compare.weights(None, settings.get("file") or end.weights_path(), log)
                 return measure(engine, end, served, origin, args, log, settings)
-        if managed and engine.lower() == "basalt":
-            file = external.pack(args.model)
+        if packed:
+            file = external.pack(engine.lower(), args.model)
             context = max(args.context, compare.CONTEXT)
-            with external.serve("basalt", file, log, context) as (end, settings):
+            with external.serve(engine.lower(), file, log, context) as (end, settings):
                 end.choose()
                 origin = compare.foreign(file, end.weights_path())
                 return measure(engine, end, file.name, origin, args, log, settings)
@@ -330,11 +336,15 @@ def main(argv=None):
             context = max(args.context, compare.CONTEXT)
             if engine.lower() == "strata":
                 path, context = external.strata_model(path), None
+            elif engine.lower() == "magnitude":
+                context = None
             with (
-                external.named(path, args.model) as target,
+                contextlib.nullcontext(path)
+                if engine.lower() in external.ADDED
+                else external.named(path, args.model) as target,
                 external.serve(engine.lower(), target, log, context) as (end, settings),
             ):
-                end.choose()
+                end.choose(settings.get("served"))
                 origin = compare.weights(args.model, settings.get("file") or end.weights_path(), log)
                 return measure(engine, end, args.model, origin, args, log, settings)
         try:

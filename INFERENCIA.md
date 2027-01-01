@@ -104,14 +104,15 @@ OpenAI con respuesta en directo. Dos motores no suelen caber a la vez en la GPU,
 
 Cierra antes cualquier motor que hayas arrancado tú. Si el motor ofrece varios modelos, elige con `--served`. Si pide
 clave, ponla en la variable `PLANLOCK_API_KEY`. Con `--note "KV Q8"` guardas una condición junto a la medición.
-Solo se aceptan direcciones de este equipo. Planlock arranca y detiene llama.cpp, PolyStrata, Strata y Basalt.
-Los demás motores los arrancas y cierras tú.
+Solo se aceptan direcciones de este equipo. Planlock arranca y detiene llama.cpp y los nueve
+motores de la sección siguiente. Los demás los arrancas y cierras tú.
 
-### PolyStrata, Strata y Basalt
+### Los otros motores
 
-Deben estar instalados. Planlock no los descarga. Busca PolyStrata y Strata en su carpeta habitual y los tres en el
-`PATH`. También puedes indicar su programa o su carpeta en `PLANLOCK_POLYSTRATA`, `PLANLOCK_STRATA` o
-`PLANLOCK_BASALT`. De Strata hace falta la versión de terminal, que incluye la orden `strata`.
+Deben estar instalados. Planlock no los descarga. Los busca en su carpeta habitual, si su instalador tiene una, y en el
+`PATH`. También puedes indicar el programa o la carpeta de cada uno en `PLANLOCK_` seguido de su nombre en mayúsculas,
+por ejemplo `PLANLOCK_SEPPIA`. Adamant usa el mismo nombre de programa que Basalt, así que necesita siempre
+`PLANLOCK_ADAMANT`. Lo mismo ocurre con Maya en Windows y `PLANLOCK_MAYA`. De Strata hace falta la versión de terminal, que incluye la orden `strata`.
 
 Cada sesión usa un puerto libre local y una clave de un solo uso. Planlock cierra el motor al terminar, con Ctrl+C,
 ante un fallo, con poca RAM o con la GPU a 85 °C. Si Windows cierra Planlock a la fuerza, comprueba que el motor no siga
@@ -123,6 +124,31 @@ abierto. Planlock no edita su configuración, aunque cada motor puede actualizar
 | Memoria de la conversación | `fp16` con un archivo tuyo | La que tengas configurada | `fp16` |
 | Mismos pesos que llama.cpp | Sí | Sí, con el mismo archivo | No se puede confirmar |
 | GPU | Según sus requisitos | Según sus requisitos | NVIDIA Blackwell (serie RTX 50) |
+
+| | Archivo | Memoria de la conversación | Dónde funciona |
+|---|---|---|---|
+| Seppia | GGUF de sus modelos | `bf16` | Windows y Linux, RTX 30, 40 y 50 |
+| Maya | GGUF de sus modelos | `fp16` | Windows y Linux |
+| Magnitude | GGUF que haya encontrado | No la indica | Windows, macOS y Linux |
+| Capy | `.ninfer` | `bf16` | Linux, RTX 50 con 16 GB o más |
+| NInfer | `.ninfer` | `bf16` | Linux, RTX 5090 o DGX Spark |
+| Adamant | `.basalt` | `fp16` | RTX 40. En RTX 30 sus autores no lo han validado |
+
+`fp16` y `bf16` ocupan lo mismo y ninguna comprime la memoria, por lo que Planlock las trata como equivalentes.
+
+**Seppia.** Por defecto comprime los pesos y la memoria. Planlock le pide que conserve la precisión del archivo.
+
+**Maya.** Planlock deduce la familia del modelo por el nombre del archivo y su arquitectura. Si no la reconoce, no arranca.
+
+**Magnitude.** Busca solo los modelos de Ollama, LM Studio, llama.cpp y Hugging Face. Para otra carpeta, usa
+`magnitude models folders add CARPETA`. Cierra antes su aplicación, porque solo puede haber una abierta. Usa las opciones
+que tengas configuradas y puede actualizarse por su cuenta.
+
+**Capy.** Planlock usa el lanzador que Capy trae para cada modelo y lo elige por el nombre del archivo, así que no lo
+cambies. Con una sola tarjeta RTX 50 funcionan Qwen4-35B, NemoChonk, Flash-Next y el 27B de 16 GB. Los demás necesitan dos.
+
+**Claves.** NInfer no admite clave y Magnitude no la pide en este equipo. Maya y Adamant la reciben en la orden de arranque,
+donde otros programas de tu equipo pueden verla. En todos los casos el motor solo escucha en tu equipo.
 
 **Strata.** Añade el archivo una sola vez con `strata launch --model-path ARCHIVO`. Planlock busca cuál de sus modelos
 usa ese mismo archivo y conserva sus opciones.
@@ -160,6 +186,9 @@ El comparador se ha probado con llama.cpp en CPU. El arranque y el cierre de Pol
 probado en Linux con sus servidores reales, pero con motores simulados. Eso comprueba el control y no la velocidad. En
 Basalt tampoco se han comprobado su programa compilado ni las opciones de contexto y precisión, que su simulador no
 acepta. Falta probar los tres con sus motores reales en una GPU y en Windows.
+
+Seppia, Maya, Magnitude, Capy, NInfer y Adamant solo se han probado con un programa simulado, escrito a partir de su código
+y su documentación. Ninguno de los seis se ha ejecutado de verdad todavía.
 
 ## Alcance de esta versión
 

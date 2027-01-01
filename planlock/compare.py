@@ -394,6 +394,10 @@ def beats(a, b):
     )
 
 
+# 16-bit formats of the conversation memory. None of them compresses it.
+WHOLE = ("fp16", "bf16")
+
+
 def kv(row):
     """Precision of the conversation memory, when Planlock started the engine and knows it."""
     return (row.get("settings") or {}).get("kv")
@@ -420,7 +424,7 @@ def conclude(rows):
             lines.append(f"{title} · una sola ronda no basta para elegir. Mide con --rounds 3.")
         else:
             lines.append(f"{title} · empate entre {first['engine']} y {second['engine']}.")
-        if kv(first) and kv(second) and kv(first) != kv(second):
+        if kv(first) and kv(second) and kv(first) != kv(second) and {kv(first), kv(second)} - set(WHOLE):
             lines.append(
                 f"Ojo · {first['engine']} guarda la conversación en {kv(first)} y {second['engine']} en "
                 f"{kv(second)}. No es una comparación con la misma precisión."

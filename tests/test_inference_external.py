@@ -31,7 +31,7 @@ elif "--dry-run" in args:
     opts = ["--max-context", str(setup.get("context", 8192))]
     opts += ["--kv", args[args.index("--kv") + 1]] if "--kv" in args else ["--kv=q8_0"]
     print(json.dumps(dict(config=dict(args=opts))))
-elif args[:2] == ["models", "list"]:
+elif args[:2] == ["models", "list"] and "--installed" in args:
     rows = [dict(id=m, component_status="present", source_config=str(here / "modelo.json"),
                  context_tokens=setup.get("context", 8192)) for m in setup["models"]]
     print(json.dumps(dict(models=rows + [dict(id="roto", component_status="missing_or_invalid")])))
@@ -40,8 +40,19 @@ elif "--plan" in args:
         print(json.dumps(dict(ok=False, error=dict(message=setup["refuse"]))))
         sys.exit(5)
     print(json.dumps(dict(plan=dict(engine_argv=["--model", setup["file"], "--kv", "int8"]))))
-elif args[0] == "serve":
-    (here / "seen.json").write_text(json.dumps(dict(args=args, profile=os.getenv("STRATA_PROFILE"))))
+elif args[0] == "models":
+    state = here / "loaded"
+    if args[1] == "load":
+        state.write_text(args[2])
+        sys.exit()
+    tag = setup.get("tag") or ("Ready" if state.exists() else "Unloaded")
+    rows = [dict(modelId=m, servingState=dict(profile=dict(contextLength=setup.get("context", 32768))),
+                 acquisitionState=dict(_tag="External", installation=dict(path=setup["file"]),
+                 residencyState=dict(_tag=tag, failure=dict(message="sin memoria")))) for m in setup["models"]]
+    print(json.dumps(dict(preparation=dict(discovery=dict(complete=True)), models=rows)))
+elif args[0] in ("serve", "--artifact") or args[0].endswith(".ninfer"):
+    (here / "seen.json").write_text(json.dumps(dict(args=args, profile=os.getenv("STRATA_PROFILE"),
+        devices=os.getenv("NINFER_DEVICES"))))
     sys.exit(subprocess.call([sys.executable, __file__, "child", *args]))
 else:
     from tests.test_inference_compare import Engine
@@ -49,14 +60,18 @@ else:
     if setup.get("fail"):
         raise RuntimeError("sin memoria en la tarjeta")
     print(setup.get("log", ""), flush=True)
-    server = ThreadingHTTPServer(("127.0.0.1", int(args[args.index("--port") + 1])), Engine)
+    port = args[args.index("--port") + 1] if "--port" in args else os.environ["MAGNITUDE_PORT"]
+    server = ThreadingHTTPServer(("127.0.0.1", int(port)), Engine)
     key = os.environ["POLYSTRATA_API_KEY"]
+    if "--api-key" in args:
+        key = args[args.index("--api-key") + 1]
     if "--api-key-file" in args:
         key = Path(args[args.index("--api-key-file") + 1]).read_text()
-    path = setup["path"] or args[2]
+    path = setup["path"] or args[2:3] and args[2]
     if "--model" in args:
         path = args[args.index("--model") + 1]
-    server.setup = dict(key=key, path="pack/full" if "--config" in args else path, health=True)
+    server.setup = dict(key=key, path="pack/full" if "--config" in args else path, health=setup.get("health", True),
+                        base=setup.get("base", ""))
     server.seen = []
     server.serve_forever()
 '''
@@ -178,6 +193,120 @@ class ExternalTests(unittest.TestCase):
         gguf = str(tiny(self.root / "toy.gguf"))
         self.assertIn("solo abre archivos .basalt", self.cli(gguf, "--measure", "basalt")[2])
 
+    def sent(self):
+        return json.loads((self.launcher.parent / "seen.json").read_text())
+
+    def value(self, flag):
+        return external.option(self.sent()["args"], flag)
+
+    def test_engines_that_open_gguf(self):
+        weights = tiny(self.root / "Qwen4-35B-A3B.gguf")
+        for engine, health, kv in (
+            ("seppia", dict(status="ok", ready=True), "bf16"),
+            ("maya", dict(service="maya", loaded=True), "fp16"),
+        ):
+            with self.subTest(engine):
+                self.setup(health=health)
+                code, _, err = self.cli(str(weights), "--measure", engine, "--rounds", "1")
+                self.assertEqual((code, err), (0, ""))
+                self.stopped()
+                self.assertEqual(self.value("--host"), "127.0.0.1")
+                row = next(r for r in compare.stored()[0] if r["engine"].lower() == engine)
+                self.assertEqual(row["settings"], dict(kv=kv, context=8192))
+                self.assertTrue(row["weights"]["sha256"])
+                if engine == "seppia":
+                    self.assertEqual(self.value("--quant"), "dense=native,kv=bf16")
+                    self.assertNotIn("--api-key", self.sent()["args"])
+                else:
+                    self.assertEqual((self.value("--model"), self.value("--kv")), ("qwen4moe", "f16"))
+        other = str(tiny(self.root / "toy.gguf"))
+        self.assertIn("Maya no admite este modelo", self.cli(other, "--measure", "maya")[2])
+
+    def test_engines_with_their_own_format(self):
+        adamant = self.root / "toy.basalt"
+        adamant.write_bytes(b"BASALTMF" + bytes(64))
+        ninfer = self.root / "toy.ninfer"
+        ninfer.write_bytes(b"NINFER\0\3" + bytes(64))
+        for engine, file, health, flag, kv in (
+            ("adamant", adamant, dict(service="basalt", loaded=True), "--kv", "fp16"),
+            ("ninfer", ninfer, dict(status="ok"), "--kv-quant", "bf16"),
+        ):
+            with self.subTest(engine):
+                self.setup(health=health)
+                code, _, err = self.cli(str(file), "--measure", engine, "--rounds", "1")
+                self.assertEqual((code, err), (0, ""))
+                self.stopped()
+                self.assertEqual(self.value(flag), kv)
+                wrong = str(tiny(self.root / "toy.gguf"))
+                self.assertIn("solo abre archivos", self.cli(wrong, "--measure", engine)[2])
+
+    def test_capy_uses_its_launchers(self):
+        file = self.root / "qwen4_35b_a3b_nvfp4.ninfer"
+        file.write_bytes(b"NINFER\0\3" + bytes(64))
+        home = self.launcher.parent / "capy"
+        (home / "bin").mkdir(parents=True)
+        for name in ("serve-qwen4-35b.sh", "serve-tp2.sh"):
+            (home / name).write_text("")
+        new, old = ["NVIDIA GeForce RTX 5080", "", "", 1, 40], ["NVIDIA GeForce RTX 3080", "", "", 1, 40]
+        folder = self.root / "clave"
+        folder.mkdir()
+
+        def prepare(name, *cards):
+            env = dict(STRATA_API_KEY="x")
+            with patch.object(external, "graphics", return_value=list(cards)):
+                command = [str(home / "bin" / "ninfer-serve")]
+                run, settings = external.capy(command, self.root / name, ["--port", 1], 8192, env, folder)
+            return [str(a) for a in run], settings, env
+
+        run, settings, env = prepare(file.name, old, new)
+        self.assertEqual((env["NINFER_DEVICES"], env["CUDA_DEVICE_ORDER"]), ("1", "PCI_BUS_ID"))
+        self.assertEqual(Path(run[0]).name, "serve-qwen4-35b.sh")
+        self.assertEqual((external.option(run, "--tp"), settings["kv"]), ("1", "bf16"))
+        run, _, env = prepare(file.name, new, new)
+        self.assertEqual((env["NINFER_DEVICES"], external.option(run, "--tp")), ("0,1", None))
+        for name, cards, reason in (
+            (file.name, [old], "serie 50"),
+            ("qwen3_8_27b_quasar.ninfer", [new], "dos tarjetas"),
+            ("otro.ninfer", [new], "no reconoce"),
+            ("qwen3_8_27b_gsq3.ninfer", [new], "le falta"),
+        ):
+            with self.subTest(name), self.assertRaisesRegex(ValueError, reason):
+                prepare(name, *cards)
+
+    def test_magnitude_loads_a_model_it_found(self):
+        weights = tiny(self.root / "toy.gguf")
+        common = dict(health=dict(ok=True), base="/inference", file=str(weights))
+        state = self.launcher.parent / "loaded"
+        for args in ((str(weights),), (), ("--served", "uno")):
+            self.setup(models=["uno"], **common)
+            code, _, err = self.cli(*args, "--measure", "magnitude", "--rounds", "1")
+            self.assertEqual((code, err), (0, ""))
+            self.stopped()
+            self.assertEqual(state.read_text(), "uno")
+            state.unlink()
+            row = compare.stored()[0][0]
+            self.assertEqual(row["settings"], dict(kv=None, context=32768))
+            self.assertEqual(row["weights"]["source"], "confirmados")
+        other = str(tiny(self.root / "other.gguf", blocks=4))
+        for args, values, reason in (
+            ((other,), dict(models=["uno"]), "models folders add"),
+            ((), dict(models=["uno", "dos"]), "Elige uno con --served"),
+            ((), dict(models=["uno"], tag="Failed"), "sin memoria"),
+            ((), dict(models=["uno"], tag="Ready", context=4096), "contexto de 4096"),
+        ):
+            with self.subTest(reason):
+                self.setup(**values, **common)
+                self.assertIn(reason, self.cli(*args, "--measure", "magnitude")[2])
+                self.stopped()
+        with self.assertRaisesRegex(ValueError, "no reconocida"), patch.object(
+            external, "ask", return_value=(0, '{"models": []}', "")
+        ):
+            external.magnitude_ready(["x"], "", {}, {})
+        waiting = "Another Magnitude app is serving on this machine; this server will resume when it stops."
+        self.setup(models=["uno"], log=waiting, **dict(common, health=None))
+        self.assertIn("ya está abierto", self.cli("--measure", "magnitude")[2])
+        self.stopped()
+
     def test_failures_are_explained(self):
         weights = str(tiny(self.root / "toy.gguf"))
         cases = (
@@ -250,6 +379,8 @@ class ExternalTests(unittest.TestCase):
         for args in (
             ["toy", "--measure", "otro"],
             ["--measure", "basalt"],
+            ["--measure", "capy"],
+            ["--measure", "seppia"],
             ["--measure", "llama.cpp"],
             ["toy", "--measure", "polystrata", "--served", "uno"],
             ["toy", "--measure", "llama.cpp", "--served", "uno"],

@@ -1,9 +1,10 @@
 """Start and stop installed engines through their public commands. Planlock never edits their settings.
 
-PolyStrata and Basalt open a file directly. Strata only serves models added to it beforehand.
+Most of them open a file directly. Strata and Magnitude only serve models that they already know.
 """
 
 import contextlib
+import http.client
 import json
 import os
 import re
@@ -16,26 +17,78 @@ import tempfile
 import time
 from pathlib import Path
 
-from .compare import CONTEXT, Endpoint, clean
+from .compare import CONTEXT, WHOLE, Endpoint, clean
 from .engine import Watch
 from .hardware import graphics, memory
-from .models import paths, require
+from .models import inspect, paths, require
 
 LOAD_S = 1200
 HIDDEN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+NAMES = {
+    "polystrata": "PolyStrata",
+    "strata": "Strata",
+    "basalt": "Basalt",
+    "adamant": "Adamant",
+    "seppia": "Seppia",
+    "maya": "Maya",
+    "magnitude": "Magnitude",
+    "capy": "Capy",
+    "ninfer": "NInfer",
+}
+# Engines with a format of their own. They do not open GGUF.
+FORMATS = {
+    "basalt": (".basalt", b"BASALTMF"),
+    "adamant": (".basalt", b"BASALTMF"),
+    "capy": (".ninfer", b"NINFER\0\3"),
+    "ninfer": (".ninfer", b"NINFER\0\3"),
+}
+# Engines that run models found or added beforehand, with the options that their owner chose.
+ADDED = ("strata", "magnitude")
+LINUX = ("capy", "ninfer")
+# Published Capy files, the launcher of each one and its options for one card. None needs two.
+CAPY = (
+    ("27b_gsq", "serve-27b-16gb.sh", []),
+    ("27b", "serve-tp2.sh", None),
+    ("flash_next", "serve-flash-next.sh", []),
+    (
+        "qwen4_35b",
+        "serve-qwen4-35b.sh",
+        ["--tp", "1", "--prefill-chunk", "1024", "--expert-host-layers", "16"],
+    ),
+    ("nemochonk", "serve-nemochonk-nano.sh", []),
+    ("muse_glimmer", "serve-muse-glimmer.sh", None),
+    ("inkling2", "capy-serve-inkling2-mini.sh", None),
+)
 
-
-NAMES = {"polystrata": "PolyStrata", "strata": "Strata", "basalt": "Basalt"}
+MAYA = {
+    "qwen4moe": r"qwen4[-_.]?(moe|35b)",
+    "glm53": r"glm[-_.]?5[-_.]?3",
+    "nemochonk": r"nemochonk",
+    "hy4": r"\bhy[-_.]?4",
+    "ik2": r"\bik2|inkling[-_.]?2",
+    "ds4": r"\bds4|deepseek[-_.]?v?4",
+}
 
 
 def known(engine):
-    """Where each installer leaves its command. Basalt is an archive without a fixed place."""
-    home = Path.home()
+    """Where each installer leaves its command. Basalt, Adamant and NInfer have no fixed place."""
+    home, windows = Path.home(), os.name == "nt"
     local = Path(os.getenv("LOCALAPPDATA") or home / "AppData" / "Local")
-    if engine == "basalt":
+    if engine == "seppia":
+        base = os.getenv("SEPPIA_INSTALL_DIR") or (local / "seppia" if windows else home / ".local")
+        return [Path(base) / "bin" / ("seppia.exe" if windows else "seppia")]
+    if engine == "magnitude":
+        if windows:
+            return [local / "Programs" / "Magnitude CLI" / "magnitude.exe"]
+        return [home / ".magnitude" / "bin" / "magnitude"]
+    if engine == "capy":
+        return [home / "capy-flash" / "current" / "bin" / "ninfer-serve"]
+    if engine in ("basalt", "adamant", "ninfer"):
         return []
-    if os.name != "nt":
+    if not windows:
         return [home / ".local" / "bin" / engine]
+    if engine == "maya":
+        return []
     if engine == "strata":
         base = Path(os.getenv("STRATA_DATA_DIR") or local / "Strata") / "terminal"
     else:
@@ -46,23 +99,35 @@ def known(engine):
 def inside(engine, folder):
     """The command inside a folder that the user names: a source checkout or an extracted archive."""
     windows = os.name == "nt"
-    if engine == "basalt":
-        return [str(folder / "bin" / ("basalt.exe" if windows else "basalt"))]
-    if engine == "strata":
-        return [str(folder / "terminal" / "bin" / ("strata.cmd" if windows else "strata"))]
-    venv = folder / "terminal" / ".venv" / ("Scripts/python.exe" if windows else "bin/python")
-    return [str(venv), str(folder / "terminal" / "polystrata.py")]
+    if engine == "polystrata":
+        venv = folder / "terminal" / ".venv" / ("Scripts/python.exe" if windows else "bin/python")
+        return [str(venv), str(folder / "terminal" / "polystrata.py")]
+    places = {
+        "strata": ["terminal/bin/strata"],
+        "basalt": ["bin/basalt"],
+        "adamant": ["bin/basalt"],
+        "seppia": ["bin/seppia", "seppia"],
+        "maya": ["START-MAYA" if windows else "maya.sh"],
+        "magnitude": ["magnitude", "bin/magnitude"],
+        "capy": ["bin/ninfer-serve", "current/bin/ninfer-serve"],
+        "ninfer": ["bin/ninfer-serve", "apps/ninfer-serve", "build/rtx5090-release/apps/ninfer-serve"],
+    }[engine]
+    end = {"strata": ".cmd", "maya": ".bat"}.get(engine, ".exe") if windows else ""
+    options = [str(folder / (p + end)) for p in places]
+    return [next((p for p in options if Path(p).is_file()), options[0])]
 
 
 def locate(engine):
     title, variable = NAMES[engine], "PLANLOCK_" + engine.upper()
+    require(os.name != "nt" or engine not in LINUX, f"{title} solo funciona en Linux")
     custom = os.getenv(variable)
     if custom:
         p = Path(custom).expanduser().absolute()
         command = inside(engine, p) if p.is_dir() else [str(p)]
         require(all(Path(x).is_file() for x in command), f"{variable} no apunta a {title} instalado")
         return command
-    found = next((str(p) for p in known(engine) if p.is_file()), None) or shutil.which(engine)
+    found = next((str(p) for p in known(engine) if p.is_file()), None)
+    found = found or shutil.which("ninfer-serve" if engine == "ninfer" else engine)
     if not found:
         raise FileNotFoundError(f"No encuentro {title}. Instálalo o indica su carpeta en {variable}.")
     return [found]
@@ -120,6 +185,9 @@ def installed(engine, command):
 
 
 def choose(engine, wanted):
+    if engine == "magnitude":
+        # Its list only exists while it runs.
+        return wanted or ""
     title, names = NAMES[engine], installed(engine, locate(engine))
     require(names, f"{title} no tiene modelos instalados.")
     shown = ", ".join(clean(n, 60) for n in names[:8])
@@ -151,13 +219,16 @@ def strata_model(path):
     )
 
 
-def pack(name):
-    """A .basalt file. Basalt does not open GGUF."""
-    require(name.lower().endswith(".basalt"), "Basalt solo abre archivos .basalt, no GGUF ni modelos de Ollama")
+def pack(engine, name):
+    """A file in the engine's own format."""
+    (suffix, magic), title = FORMATS[engine], NAMES[engine]
+    require(
+        name.lower().endswith(suffix), f"{title} solo abre archivos {suffix}, no GGUF ni modelos de Ollama"
+    )
     path = Path(name).expanduser()
     require(path.is_file(), f"No existe el archivo {name}")
     with path.open("rb") as f:
-        require(f.read(8) == b"BASALTMF", "El archivo no tiene el formato de Basalt")
+        require(f.read(8) == magic, f"El archivo no tiene el formato de {title}")
     return path.resolve()
 
 
@@ -198,7 +269,7 @@ def polystrata(command, target, network, context, env, folder):
     cfg = document(out, "PolyStrata").get("config") or {}
     flags = [str(a) for a in cfg.get("args") or []]
     size = wide(option(flags, "--max-context"), "PolyStrata")
-    return args, dict(kv=option(flags, "--kv"), context=size, images=bool(cfg.get("vision")))
+    return [*command, *args], dict(kv=option(flags, "--kv"), context=size, images=bool(cfg.get("vision")))
 
 
 def strata(command, target, network, context, env, folder):
@@ -212,24 +283,160 @@ def strata(command, target, network, context, env, folder):
     flags = [str(a) for a in (document(out, "Strata").get("plan") or {}).get("engine_argv") or []]
     context = wide(row.get("context_tokens"), "Strata")
     # Its server may answer with a placeholder path. The launch command names the real file.
-    return args, dict(kv=option(flags, "--kv"), context=context, file=weights_of(flags))
+    return [*command, *args], dict(kv=option(flags, "--kv"), context=context, file=weights_of(flags))
+
+
+def private(folder, key):
+    """A key in a file that only this user can read stays out of the process list."""
+    secret = folder / "clave"
+    secret.touch(mode=0o600)
+    secret.write_text(key)
+    return secret
 
 
 def basalt(command, target, network, context, env, folder):
-    """Every setting goes on the command line. The key goes in a private file, as Basalt asks."""
-    secret = folder / "clave"
-    secret.touch(mode=0o600)
-    secret.write_text(env["STRATA_API_KEY"])
     args = ["serve", "--model", target, *network, "--max-context", context, "--kv", "fp16"]
-    return [*args, "--api-key-file", secret], dict(kv="fp16", context=context)
+    secret = private(folder, env["STRATA_API_KEY"])
+    return [*command, *args, "--api-key-file", secret], dict(kv="fp16", context=context)
 
 
-PREPARE = {"polystrata": polystrata, "strata": strata, "basalt": basalt}
+def adamant(command, target, network, context, env, folder):
+    """An older Basalt, which only takes the key as an option."""
+    args = ["serve", "--model", target, *network, "--max-context", context, "--kv", "fp16"]
+    return [*command, *args, "--api-key", env["STRATA_API_KEY"]], dict(kv="fp16", context=context)
+
+
+def seppia(command, target, network, context, env, folder):
+    """By default it compresses weights and memory to fit the card. Keep the precision of the file."""
+    args = ["serve", target, *network, "--ctx", context, "--quant", "dense=native,kv=bf16"]
+    secret = private(folder, env["STRATA_API_KEY"])
+    return [*command, *args, "--api-key-file", secret], dict(kv="bf16", context=context)
+
+
+def maya(command, target, network, context, env, folder):
+    """It needs the family of the model, taken from the file name and its architecture."""
+    text = f"{target.name} {inspect(target).arch}".lower()
+    family = next((name for name, pattern in MAYA.items() if re.search(pattern, text)), None)
+    require(family, "Maya no admite este modelo. Admite Qwen4 MoE, GLM 5.3 y NemoChonk, entre otros")
+    args = ["serve", "--model", family, "--model-path", target, *network]
+    args += ["--max-context", context, "--kv", "f16"]
+    run = [*command, *args, "--api-key", env["STRATA_API_KEY"]]
+    return run, dict(kv="fp16", context=context)
+
+
+def capy(command, target, network, context, env, folder):
+    """Its own launchers hold the tested options of each published model."""
+    name = re.sub(r"[-.]", "_", target.name.lower())
+    found = next((row for row in CAPY if row[0] in name), None)
+    require(found, "Planlock no reconoce este modelo de Capy. Conserva el nombre con el que se publicó")
+    launcher = Path(command[0]).parent.parent / found[1]
+    require(launcher.is_file(), f"A esta versión de Capy le falta {found[1]}")
+    cards = [str(i) for i, g in enumerate(graphics()) if re.search(r"RTX (PRO|50\d\d)", g[0])][:2]
+    require(cards, "Capy necesita una tarjeta RTX de la serie 50")
+    alone = len(cards) == 1 or found[1] == "serve-27b-16gb.sh"
+    require(not alone or found[2] is not None, "Este modelo de Capy necesita dos tarjetas RTX de la serie 50")
+    # Card numbers come from nvidia-smi, which does not use the default order of CUDA.
+    env.update(
+        CUDA_DEVICE_ORDER="PCI_BUS_ID",
+        NINFER_DEVICE=cards[0],
+        NINFER_DEVICES=cards[0] if alone else ",".join(cards),
+        NINFER_MAX_CONTEXT=str(context),
+    )
+    args = [target, *network, "--max-context", context, "--kv-dtype", "bf16"]
+    if alone:
+        args += found[2]
+    secret = private(folder, env["STRATA_API_KEY"])
+    return [launcher, *args, "--api-key-file", secret], dict(kv="bf16", context=context)
+
+
+def ninfer(command, target, network, context, env, folder):
+    """It has no keys. It listens only on this computer."""
+    args = ["--artifact", target, *network, "--max-context", context, "--kv-quant", "bf16"]
+    return [*command, *args], dict(kv="bf16", context=context)
+
+
+def magnitude(command, target, network, context, env, folder):
+    """One service for all its models. It takes the port from the environment."""
+    env["MAGNITUDE_PORT"] = str(network[-1])
+    return [*command, "serve"], dict(kv=None, context=None)
+
+
+PREPARE = dict(
+    polystrata=polystrata,
+    strata=strata,
+    basalt=basalt,
+    adamant=adamant,
+    seppia=seppia,
+    maya=maya,
+    magnitude=magnitude,
+    capy=capy,
+    ninfer=ninfer,
+)
+
+
+def walk(value):
+    """Every pair of key and plain value inside a JSON document."""
+    for key, item in value.items() if isinstance(value, dict) else enumerate(value):
+        if isinstance(item, (dict, list)):
+            yield from walk(item)
+        else:
+            yield key, item
+
+
+def same(value, path):
+    try:
+        return isinstance(value, str) and os.path.isabs(value) and os.path.samefile(value, path)
+    except (OSError, ValueError):
+        return False
+
+
+def magnitude_model(rows, target):
+    """The row of a file, of a name, or the only one."""
+    if isinstance(target, Path):
+        return next((r for r in rows if any(same(v, target) for _, v in walk(r))), None)
+    names = ", ".join(clean(r["modelId"], 60) for r in rows[:8])
+    if target:
+        found = next((r for r in rows if r["modelId"].lower() == target.lower()), None)
+        require(found or not rows, f"Magnitude no tiene ese modelo. Instalados: {names}")
+        return found
+    require(len(rows) < 2, f"Magnitude tiene varios modelos. Elige uno con --served: {names}")
+    return rows[0] if rows else None
+
+
+def magnitude_ready(command, target, env, settings):
+    """Find the model, ask for it once and wait until it is in memory."""
+    code, out, err = ask(command, "models", "list", "--json", env=env)
+    if code:
+        return False
+    data = document(out, "Magnitude")
+    require("preparation" in data, "Versión de Magnitude no reconocida. Actualízala.")
+    state = [(r, (r.get("acquisitionState") or {}).get("residencyState")) for r in data.get("models") or []]
+    row = magnitude_model([r for r, residency in state if residency], target)
+    if not row:
+        searching = not ((data.get("preparation") or {}).get("discovery") or {}).get("complete")
+        where = f" Añade su carpeta con magnitude models folders add {target.parent}" if isinstance(target, Path) else ""
+        require(searching, f"Magnitude no encuentra este modelo o no lo admite.{where}")
+        return False
+    residency = row["acquisitionState"]["residencyState"]
+    if residency.get("_tag") == "Failed":
+        reason = next((v for k, v in walk(residency) if k in ("message", "detail") and v), "sin detalle")
+        raise RuntimeError("Magnitude no pudo cargarlo · " + clean(str(reason), 400))
+    if residency.get("_tag") != "Ready":
+        if not settings.get("served"):
+            settings["served"] = row["modelId"]
+            code, _, err = ask(command, "models", "load", row["modelId"], "--json", env=env)
+            require(not code, "Magnitude no pudo cargarlo · " + tail(err, 1))
+        return False
+    size = next((v for k, v in walk(row) if k == "contextLength"), None)
+    files = [v for _, v in walk(row) if isinstance(v, str) and v.lower().endswith(".gguf") and Path(v).is_file()]
+    settings.update(served=row["modelId"], context=wide(size, "Magnitude"))
+    settings["file"] = str(target) if isinstance(target, Path) else files[0] if len(files) == 1 else None
+    return True
 
 
 @contextlib.contextmanager
 def named(path, name):
-    """PolyStrata wants a .gguf name, which Ollama files lack. Lend one without copying.
+    """Some engines want a .gguf name, which Ollama files lack. Lend one without copying.
 
     The name of an installed model passes through.
     """
@@ -247,7 +454,7 @@ def named(path, name):
             os.link(path, link)
         except OSError as exc:
             raise ValueError(
-                "No se pudo preparar el archivo para PolyStrata. Pon PLANLOCK_HOME en el disco del modelo."
+                "No se pudo preparar el archivo para ese motor. Pon PLANLOCK_HOME en el disco del modelo."
             ) from exc
     try:
         yield link
@@ -301,12 +508,18 @@ class Guard(Watch):
         halt(self.process)
 
 
-def loaded(end):
+def loaded(engine, end, command, target, env, settings):
     try:
         state = end.get("/health")
-        return state.get("service") in NAMES and bool(state.get("loaded"))
-    except (OSError, ValueError, AttributeError):
+        if engine in LINUX:
+            return state.get("status") == "ok"
+        if engine == "seppia":
+            return state.get("ready") is True
+        if engine != "magnitude":
+            return state.get("service") in NAMES and bool(state.get("loaded"))
+    except (OSError, ValueError, AttributeError, http.client.HTTPException):
         return False
+    return magnitude_ready(command, target, env, settings)
 
 
 def tail(text, count=3):
@@ -334,13 +547,13 @@ def serve(engine, target, log, context=None):
     end = Endpoint(f"http://127.0.0.1:{port}", key)
     with tempfile.TemporaryDirectory(prefix="planlock-", ignore_cleanup_errors=True) as directory:
         folder = Path(directory)
-        args, settings = PREPARE[engine](command, target, network, context, env, folder)
+        run, settings = PREPARE[engine](command, target, network, context, env, folder)
         log(f"Arrancando {title}. La primera vez puede tardar varios minutos…")
         file = folder / "motor.log"
         start = time.monotonic()
         with file.open("xb") as output:
             proc = subprocess.Popen(
-                line(command, *args),
+                line([str(run[0])], *run[1:]),
                 stdin=subprocess.DEVNULL,
                 stdout=output,
                 stderr=subprocess.STDOUT,
@@ -351,12 +564,14 @@ def serve(engine, target, log, context=None):
             watch = Guard(proc)
             try:
                 watch.thread.start()
-                while not loaded(end):
+                while not loaded(engine, end, command, target, env, settings):
                     if proc.poll() is not None:
                         text = file.read_text(encoding="utf-8", errors="replace")
                         raise RuntimeError(f"{title} no arrancó · " + tail(text))
                     if time.monotonic() - start > LOAD_S:
                         raise TimeoutError(f"{title} agotó el tiempo de carga")
+                    if engine == "magnitude" and b"server will resume when" in file.read_bytes():
+                        raise RuntimeError("Magnitude ya está abierto o actualizándose. Ciérralo y repite la medición")
                     time.sleep(0.5)
                 text = file.read_text(encoding="utf-8", errors="replace")
                 tuned = re.search(r"autotune profile applied \(.*?\): (.*)", text)
@@ -364,9 +579,11 @@ def serve(engine, target, log, context=None):
                     settings["kv"] = option(tuned[1].split(), "--kv") or settings["kv"]
                     settings["tuned"] = True
                 require(
-                    not context or settings["kv"] == "fp16",
+                    not context or settings["kv"] in WHOLE,
                     f"{title} no mantuvo la precisión pedida para la memoria de la conversación",
                 )
+                if engine == "magnitude":
+                    end.base = "/inference"
                 log(f"{title} listo en {time.monotonic() - start:.0f} s")
                 yield end, settings
             finally:
