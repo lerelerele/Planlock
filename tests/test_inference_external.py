@@ -383,7 +383,7 @@ class ExternalTests(unittest.TestCase):
         self.assertEqual((code, starts, "Midiendo" in out), (0, [], False))
         self.assertIn("Motor elegido · polystrata", out)
         with self.launcher.open("a") as f:
-            f.write("# nueva versión\n")
+            f.write("# nueva\n")
         self.assertIn("Midiendo polystrata", self.auto(*ask)[1])
         data = json.loads(self.auto(weights, "--json")[1])
         self.assertEqual(data["choice"]["engine"], "polystrata")
