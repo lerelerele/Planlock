@@ -1,5 +1,7 @@
 """Offline checks for the external engines, with a stand-in launcher that starts a child server."""
 
+import contextlib
+import io
 import json
 import os
 import subprocess
@@ -7,11 +9,12 @@ import sys
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
-from planlock import compare, external, hardware
+from planlock import choice, cli, compare, external, hardware, planner
 from tests import test_inference_compare as base
-from tests.test_inference_cli import tiny
+from tests.test_inference_cli import machine, tiny
 
 ROOT = Path(__file__).resolve().parents[1]
 LAUNCHER = '''
@@ -76,7 +79,7 @@ else:
     if "--model" in args:
         path = args[args.index("--model") + 1]
     server.setup = dict(key=key, path="pack/full" if "--config" in args else path, health=setup.get("health", True),
-                        base=setup.get("base", ""))
+                        base=setup.get("base", ""), pause=setup.get("pause", 0.001))
     server.seen = []
     server.serve_forever()
 '''
@@ -291,7 +294,7 @@ class ExternalTests(unittest.TestCase):
             self.assertEqual(state.read_text(), name)
             state.unlink()
             row = compare.stored()[0][0]
-            self.assertEqual(row["settings"], dict(kv=None, context=32768))
+            self.assertEqual(row["settings"], dict(kv="k8v4", context=32768))
             self.assertEqual(row["weights"]["source"], "confirmados" if args[:1] == (str(weights),) else "desconocidos")
             for file in compare.store().glob("*.json"):
                 file.unlink()
@@ -301,7 +304,7 @@ class ExternalTests(unittest.TestCase):
         code, out, err = self.cli(str(weights), "--measure", "magnitude", "--rounds", "1")
         self.assertEqual((code, err), (0, ""))
         self.assertIn("aún está evaluando", out)
-        self.assertEqual(compare.stored()[0][0]["settings"], dict(kv=None, context=32768))
+        self.assertEqual(compare.stored()[0][0]["settings"], dict(kv="k8v4", context=32768))
         state.unlink()
         tries.unlink()
         never = dict(message="It needs 40 GB", code="model_does_not_fit")
@@ -331,6 +334,160 @@ class ExternalTests(unittest.TestCase):
         self.setup(models=["uno"], log=waiting, **dict(common, health=None))
         self.assertIn("ya está abierto", self.cli("--measure", "magnitude")[2])
         self.stopped()
+
+    def auto(self, *args, names=("polystrata",), pause=0.02, problem=None):
+        """Run the whole command with a stand-in for Planlock's own engine."""
+        host = machine()
+        starts = []
+
+        @contextlib.contextmanager
+        def own(exe, model, host, plan, context):
+            starts.append(context)
+            with base.engine(key="k", pause=pause) as (server, _):
+                chat = lambda text: print("responde llama.cpp")  # noqa: E731
+                yield SimpleNamespace(port=server.server_port, headers=dict(Authorization="Bearer k"), chat=chat)
+
+        def calibrate(exe, host, model, options, *rest):
+            if problem:
+                raise ValueError(problem)
+            plan = planner.candidates(model, host, 2048)[0]
+            return plan, dict(placement=dict(weights_mib={}), measured_at=1), dict(results=[], measured_at=1, key="key", protocol={}), True
+
+        with (
+            patch.object(cli, "locate", return_value="engine"),
+            patch.object(cli, "probe", return_value=host),
+            patch.object(cli, "calibrate", side_effect=calibrate),
+            patch.object(cli, "serve", own),
+            patch.object(cli, "winners", return_value={}),
+            patch.object(cli, "differences", return_value=(0, 0)),
+            patch.object(cli, "render"),
+            patch.object(cli, "enough", return_value=True),
+            patch.object(cli, "fingerprint", return_value="key"),
+            patch.object(external, "found", return_value=list(names)),
+        ):
+            code, out, err = self.cli(*args)
+        return code, out, err, starts
+
+    def test_chooses_the_engine_and_remembers_it(self):
+        weights = str(tiny(self.root / "toy.gguf"))
+        ask = (weights, "--ask", "hola", "--rounds", "2")
+        code, out, err, starts = self.auto(*ask)
+        self.assertEqual((code, err, starts), (0, "", [8192]))
+        self.assertIn("Motor elegido · polystrata · es claramente el más rápido", out)
+        self.assertIn("hola hola", out)
+        self.stopped()
+        rows = {r["engine"]: r for r in compare.stored()[0]}
+        self.assertEqual(set(rows), {"polystrata", "llama.cpp"})
+        # Nothing is measured again until an engine changes.
+        code, out, _, starts = self.auto(*ask)
+        self.assertEqual((code, starts, "Midiendo" in out), (0, [], False))
+        self.assertIn("Motor elegido · polystrata", out)
+        with self.launcher.open("a") as f:
+            f.write("# nueva versión\n")
+        self.assertIn("Midiendo polystrata", self.auto(*ask)[1])
+        data = json.loads(self.auto(weights, "--json")[1])
+        self.assertEqual(data["choice"]["engine"], "polystrata")
+
+    def test_a_tie_or_a_slower_engine_keeps_the_reference(self):
+        weights = str(tiny(self.root / "toy.gguf"))
+        self.setup(pause=0.02)
+        code, out, err, _ = self.auto(weights, "--bench", "--rounds", "2", pause=0.001)
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("Motor elegido · llama.cpp · es claramente el más rápido", out)
+
+    def test_discards_engines_and_remembers_why(self):
+        weights = str(tiny(self.root / "toy.gguf"))
+        self.setup(refuse="unsupported GGUF architecture 'toy' in x")
+        code, out, err, starts = self.auto(weights, "--bench")
+        self.assertEqual((code, err, starts), (0, "", []))
+        self.assertIn("polystrata · descartado · PolyStrata no admite la arquitectura toy", out)
+        self.assertIn("Motor elegido · llama.cpp · ningún otro motor", out)
+        # It would work now, but it is not tried again until asked.
+        self.setup()
+        self.assertNotIn("Arrancando", self.auto(weights, "--bench")[1])
+        self.assertIn("Arrancando", self.auto(weights, "--bench", "--refresh", "--rounds", "2")[1])
+        later = time.time() + choice.REFUSED + 1
+        (note,) = (compare.store().parent / "eleccion").glob("*.json")
+        self.assertTrue(choice.refusal(note))
+        with patch.object(choice.time, "time", return_value=later):
+            self.assertIsNone(choice.refusal(note))
+        note.write_text("{}")
+        self.assertIsNone(choice.refusal(note))
+
+    def test_an_open_engine_is_not_remembered_as_a_failure(self):
+        weights = str(tiny(self.root / "toy.gguf"))
+        with patch.object(external, "launch", side_effect=external.Busy("ya está abierto")):
+            self.assertIn("ya está abierto", self.auto(weights, "--bench")[1])
+        self.assertFalse((compare.store().parent / "eleccion").exists())
+
+    def test_another_engine_opens_what_the_reference_cannot(self):
+        weights = str(tiny(self.root / "toy.gguf"))
+        ask = (weights, "--ask", "hola", "--rounds", "2")
+        code, out, err, starts = self.auto(*ask, problem="arquitectura desconocida")
+        self.assertEqual((code, err, starts), (0, "", []))
+        self.assertIn("Motor elegido · polystrata · llama.cpp no puede abrir este modelo", out)
+        self.setup(refuse="unsupported GGUF architecture 'toy' in x")
+        code, _, err, _ = self.auto(*ask, "--refresh", problem="arquitectura desconocida")
+        self.assertEqual(code, 1)
+        self.assertIn("Ningún motor instalado puede con este modelo", err)
+        self.assertIn("arquitectura desconocida", self.auto(*ask, names=(), problem="arquitectura desconocida")[2])
+
+    def test_compression_needs_permission(self):
+        weights = tiny(self.root / "toy.gguf")
+        name = "local:toy-q4_k_m:" + external.magnitude_hash(weights)[:12]
+        self.setup(models=[name], health=dict(ok=True), base="/inference")
+        args = (str(weights), "--bench", "--rounds", "2")
+        code, out, err, starts = self.auto(*args, names=("magnitude",))
+        self.assertEqual((code, err, starts), (0, "", []))
+        self.assertIn("comprime la memoria de la conversación", out)
+        self.assertNotIn("Arrancando", out)
+        out = self.auto(*args, "--accept-compression", names=("magnitude",))[1]
+        self.assertIn("Motor elegido · magnitude", out)
+        # Strata keeps the options of its owner, which are only known once it is asked.
+        with patch.object(external, "launch", return_value=contextlib.nullcontext((None, dict(kv="int8")))):
+            out = self.auto(*args, names=("strata",))[1]
+        self.assertIn("strata · descartado · Comprime la memoria de la conversación (int8)", out)
+
+    def test_a_chosen_engine_runs_without_measuring(self):
+        weights = str(tiny(self.root / "toy.gguf"))
+        code, out, err = self.cli(weights, "--engine", "polystrata", "--ask", "hola")
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("hola hola", out)
+        self.assertEqual(compare.stored()[0], [])
+        self.stopped()
+        out = self.auto(weights, "--engine", "llama.cpp", "--ask", "hola")[1]
+        self.assertIn("responde llama.cpp", out)
+        self.assertNotIn("Motor elegido", out)
+        for args in (("--engine", "seppia"), (weights, "--engine", "seppia", "--bench"), (weights, "--engine", "seppia")):
+            with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+                cli.main(list(args))
+
+    def test_pick_never_trades_answers_for_speed(self):
+        def row(name, ms, right=3):
+            uses = {
+                n: dict(rows=[dict(total_ms=v, decode_tps=1000 / v) for v in (ms, ms * 1.01)])
+                for n in compare.USES
+            }
+            checks = {str(i): "correcta" if i < right else "incorrecta" for i in range(3)}
+            return dict(engine=name, uses=uses, checks=checks)
+
+        own = row("llama.cpp", 100)
+        self.assertIs(choice.pick(own, [row("a", 97)]), own)
+        self.assertIs(choice.pick(own, [row("a", 50, right=2)]), own)
+        self.assertEqual(choice.pick(own, [row("a", 80), row("b", 60)], ("chat",), "generation")["engine"], "b")
+        self.assertEqual(choice.pick(None, [row("a", 80)])["engine"], "a")
+        self.assertIs(choice.pick(own, []), own)
+
+    def test_finds_only_certain_programs(self):
+        def which(name):
+            return sys.executable
+
+        with (
+            patch.object(external, "known", return_value=[]),
+            patch.object(external.shutil, "which", which),
+            patch.dict(os.environ, {k: "" for k in ("PLANLOCK_MAYA", "PLANLOCK_STRATA")}),
+        ):
+            self.assertEqual(external.found(), ["seppia", "polystrata", "magnitude"])
 
     def test_failures_are_explained(self):
         weights = str(tiny(self.root / "toy.gguf"))

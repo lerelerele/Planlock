@@ -17,7 +17,8 @@ from .models import inspect, paths, require, resolve
 from .tuning import digest, save
 from .workloads import body, compose
 
-VERSION = 1
+# 2: the warm-up includes a long input.
+VERSION = 2
 CONTEXT = 8192
 # Characters of input and tokens of output. Equal text for all, whatever their tokenizer.
 USES = {"chat": (0, 256), "codigo": (8000, 256), "documentos": (16000, 128)}
@@ -108,7 +109,8 @@ class Endpoint:
             return None
         return path if isinstance(path, str) and path else None
 
-    def ask(self, text, tokens):
+    def post(self, text, tokens, **extra):
+        """Start a streamed answer. Without reasoning, if the engine lets us choose."""
         basic = dict(
             model=self.model,
             messages=[dict(role="user", content=text)],
@@ -118,10 +120,7 @@ class Endpoint:
             stream_options=dict(include_usage=True),
         )
         extra = dict(
-            seed=19019,
-            cache_prompt=False,
-            ignore_eos=tokens != CHECK_TOKENS,
-            chat_template_kwargs=dict(enable_thinking=False),
+            extra, seed=19019, cache_prompt=False, chat_template_kwargs=dict(enable_thinking=False)
         )
         tic = time.perf_counter()
         conn, r = self.open("/v1/chat/completions", basic if self.reduced else dict(basic, **extra))
@@ -131,25 +130,44 @@ class Endpoint:
             self.reduced = True
             tic = time.perf_counter()
             conn, r = self.open("/v1/chat/completions", basic)
-        try:
-            if r.status != 200:
+        if r.status != 200:
+            try:
                 detail = clean(r.read(2000).decode("utf-8", "replace"), 200)
-                raise RuntimeError(f"El motor rechazó la petición (HTTP {r.status}) {detail}")
+            finally:
+                conn.close()
+            raise RuntimeError(f"El motor rechazó la petición (HTTP {r.status}) {detail}")
+        return conn, r, tic
+
+    def ask(self, text, tokens):
+        conn, r, tic = self.post(text, tokens, ignore_eos=tokens != CHECK_TOKENS)
+        try:
             return read(r, tic)
         finally:
             conn.close()
+
+    def chat(self, question):
+        """Print one answer as it arrives."""
+        conn, r, _ = self.post(question, 1024)
+        visible = finished = False
+        try:
+            for item in events(r):
+                for choice in item.get("choices") or []:
+                    text = (choice.get("delta") or {}).get("content")
+                    if text:
+                        print(text, end="", flush=True)
+                        visible = True
+                    finished = finished or bool(choice.get("finish_reason"))
+        finally:
+            conn.close()
+        print()
+        require(finished and visible, "Respuesta incompleta. Revisa la plantilla de chat y el contexto.")
 
 
 def clean(text, limit):
     return "".join(c if c.isprintable() else " " for c in str(text))[:limit]
 
 
-# Before Python 3.13, time.monotonic moves in steps of about 15 ms on Windows.
-def read(lines, tic, clock=time.perf_counter):
-    """Time the visible stream. Token counts come from the engine, never from the chunks."""
-    first = last = None
-    chunks, answer, finish = 0, [], None
-    usage, timings = {}, {}
+def events(lines):
     for line in lines:
         if not line.startswith(b"data:"):
             continue
@@ -158,6 +176,16 @@ def read(lines, tic, clock=time.perf_counter):
             break
         item = json.loads(payload)
         require(isinstance(item, dict) and not item.get("error"), "El motor devolvió un error")
+        yield item
+
+
+# Before Python 3.13, time.monotonic moves in steps of about 15 ms on Windows.
+def read(lines, tic, clock=time.perf_counter):
+    """Time the visible stream. Token counts come from the engine, never from the chunks."""
+    first = last = None
+    chunks, answer, finish = 0, [], None
+    usage, timings = {}, {}
+    for item in events(lines):
         usage = item.get("usage") or usage
         timings = item.get("timings") or timings
         for choice in item.get("choices") or []:
@@ -339,7 +367,7 @@ def store():
     return paths()[0] / "comparador"
 
 
-def keep(name, model, origin, rounds, note, result, settings=None):
+def keep(name, model, origin, rounds, note, result, settings=None, identity=None):
     row = dict(
         version=VERSION,
         engine=name,
@@ -348,6 +376,7 @@ def keep(name, model, origin, rounds, note, result, settings=None):
         rounds=rounds,
         note=clean(note, 120) if note else None,
         settings=settings,
+        identity=identity,
         machine=digest(machine()),
         measured_at=int(time.time()),
         **result,
@@ -386,22 +415,27 @@ def recorded_row(file):
         return None
 
 
-def scores(row):
-    """Geometric mean of the three uses, one value for each round."""
-    columns = [[r["total_ms"] for r in use["rows"]] for use in row["uses"].values()]
+def scores(row, names=None, metric="balanced"):
+    """Geometric mean of the uses, one value for each round. Lower is better."""
+
+    def cost(r):
+        return r["total_ms"] if metric == "balanced" else 1000 / r["decode_tps"]
+
+    columns = [[cost(r) for r in row["uses"][n]["rows"]] for n in names or row["uses"]]
     return [math.exp(statistics.fmean(map(math.log, c))) for c in zip(*columns, strict=True)]
 
 
-def score(row):
-    return statistics.median(scores(row))
+def score(row, names=None, metric="balanced"):
+    return statistics.median(scores(row, names, metric))
 
 
-def beats(a, b):
+def beats(a, b, names=None, metric="balanced"):
     """A clear advantage: over 5 % and with every round faster than any round of the other."""
+    first, second = scores(a, names, metric), scores(b, names, metric)
     return (
-        min(len(scores(a)), len(scores(b))) > 1
-        and score(b) > score(a) * (1 + TIE)
-        and max(scores(a)) < min(scores(b))
+        min(len(first), len(second)) > 1
+        and statistics.median(second) > statistics.median(first) * (1 + TIE)
+        and max(first) < min(second)
     )
 
 

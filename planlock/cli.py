@@ -1,7 +1,6 @@
 """One local command from model lookup to a measured interactive session."""
 
 import argparse
-import contextlib
 import http.client
 import json
 import os
@@ -10,7 +9,7 @@ import subprocess
 import sys
 import time
 
-from . import __version__, compare, external
+from . import __version__, choice, compare, external
 from .compat import adapt
 from .engine import serve
 from .hardware import locate, probe
@@ -91,6 +90,17 @@ def parser():
         choices=("balanced", "generation"),
         default="balanced",
         help="Menor tiempo total con el modelo cargado o mayor velocidad de generación",
+    )
+    p.add_argument(
+        "--engine",
+        choices=("auto", choice.OWN, *external.OPEN),
+        default="auto",
+        help="Motor con el que ejecutar el modelo. auto mide los instalados y elige",
+    )
+    p.add_argument(
+        "--accept-compression",
+        action="store_true",
+        help="Permitir elegir motores que comprimen la memoria de la conversación",
     )
     p.add_argument("--json", action="store_true", help="Salida para automatización, sin chat")
     p.add_argument("--version", action="version", version=__version__)
@@ -223,11 +233,11 @@ def render(result):
         print(f"Descartados · {len(result['discarded'])}")
 
 
-def measure(name, end, model, origin, args, log, settings=None):
+def measure(name, end, model, origin, args, log, settings=None, identity=None):
     log(f"Midiendo {name} · {compare.clean(model, 120)}")
     result = compare.run(end, args.rounds or 3, log)
     settings = {k: v for k, v in settings.items() if k not in ("file", "served")} if settings else None
-    row = compare.keep(name, model, origin, args.rounds or 3, args.note, result, settings)
+    row = compare.keep(name, model, origin, args.rounds or 3, args.note, result, settings, identity)
     if args.json:
         print(json.dumps(row, ensure_ascii=False, allow_nan=False))
     else:
@@ -236,6 +246,26 @@ def measure(name, end, model, origin, args, log, settings=None):
             + ("" if settings else " Cierra ese motor antes de medir otro.")
         )
     return 0
+
+
+def talk(session, args, log):
+    if args.ask:
+        session.chat(args.ask)
+        return
+    log("Consultas independientes, sin historial. Pulsa Intro para salir.")
+    while True:
+        try:
+            message = input("\nPregunta > ").strip()
+        except EOFError:
+            break
+        if not message:
+            break
+        session.chat(message)
+
+
+def open_with(engine, path, args, log):
+    with external.launch(engine, path, args.model, log, max(args.context, compare.CONTEXT)) as (end, _):
+        talk(end, args, log)
 
 
 def main(argv=None):
@@ -279,6 +309,13 @@ def main(argv=None):
     if (args.served or args.note) and not args.measure or args.served and not (url or managed):
         p.error("--served y --note acompañan a --measure")
     interactive = sys.stdin.isatty() and not args.json
+    forced = args.engine if args.engine in external.OPEN else None
+    if args.engine != "auto" and (args.measure or args.plan or args.verify or not args.model):
+        p.error("--engine acompaña a un modelo que se va a ejecutar")
+    if forced and (args.bench or args.json):
+        p.error(f"Para medir ese motor usa --measure {forced}")
+    if forced and not (args.ask or args.run or interactive):
+        p.error("--engine necesita --ask o --run fuera de una consola")
 
     def log(msg):
         if not args.json:
@@ -334,20 +371,15 @@ def main(argv=None):
             return 0
         if managed:
             verify(model, log, expected=args.sha256)
-            context = max(args.context, compare.CONTEXT)
-            if engine.lower() == "strata":
-                path, context = external.strata_model(path), None
-            elif engine.lower() == "magnitude":
-                context = None
-            with (
-                contextlib.nullcontext(path)
-                if engine.lower() in external.ADDED
-                else external.named(path, args.model) as target,
-                external.serve(engine.lower(), target, log, context) as (end, settings),
-            ):
-                end.choose(settings.get("served"))
+            engine, context = engine.lower(), max(args.context, compare.CONTEXT)
+            with external.launch(engine, path, args.model, log, context) as (end, settings):
                 origin = compare.weights(args.model, settings.get("file") or end.weights_path(), log)
-                return measure(engine, end, args.model, origin, args, log, settings)
+                code = choice.identity(engine)
+                return measure(engine, end, args.model, origin, args, log, settings, code)
+        if forced:
+            verify(model, log, expected=args.sha256)
+            open_with(forced, path, args, log)
+            return 0
         try:
             exe = locate()
         except FileNotFoundError:
@@ -390,8 +422,10 @@ def main(argv=None):
                     log("No hay ningún reparto con margen suficiente.")
             return 0 if plans else 2
         checked = verify(model, log, expected=args.sha256)
-        model = adapt(model, host, log)
-        if args.measure:
+        automatic = args.engine == "auto" and not args.measure
+        names = choice.rivals(args.accept_compression, log) if automatic else []
+        if args.measure or names:
+            # The comparison needs this context, and the profile measured with it serves the chat too.
             args.context = max(args.context, compare.CONTEXT)
         options = dict(
             context=args.context,
@@ -399,10 +433,21 @@ def main(argv=None):
             tokens=args.tokens,
             limit=args.limit,
         )
-        plan, row, data, cached = calibrate(
-            exe, host, model, options, log, args.refresh, args.metric, args.profile
-        )
-        if args.measure:
+        problem = None
+        try:
+            model = adapt(model, host, log)
+            plan, row, data, cached = calibrate(
+                exe, host, model, options, log, args.refresh, args.metric, args.profile
+            )
+        except choice.PROBLEMS as exc:
+            if not names:
+                raise
+            problem = exc
+            log(f"{choice.OWN} no puede con este modelo · {exc}")
+        code = choice.identity(choice.OWN, host.version)
+
+        def own(record):
+            """Measure Planlock's engine with its best placement, through the same API as the others."""
             log(f"Reparto · {plan.label}")
             with serve(exe, model, host, plan, args.context) as session:
                 end = compare.Endpoint(
@@ -410,10 +455,49 @@ def main(argv=None):
                 )
                 end.choose()
                 origin = dict(
-                    sha256=checked["sha256"], precision=kinds, file=compare.label(path, args.model), source="confirmados"
+                    sha256=checked["sha256"],
+                    precision=kinds,
+                    file=compare.label(path, args.model),
+                    source="confirmados",
                 )
-                settings = dict(kv="fp16", context=args.context)
-                return measure(engine, end, args.model, origin, args, log, settings)
+                return record(end, origin, dict(kv="fp16", context=args.context))
+
+        if args.measure:
+            return own(
+                lambda end, origin, settings: measure(
+                    engine, end, args.model, origin, args, log, settings, code
+                )
+            )
+        decision = None
+        if names:
+
+            def reference():
+                sha = checked["sha256"]
+                found = None if args.refresh else choice.known(choice.OWN, code, sha, args.context)
+                return found or own(
+                    lambda end, origin, settings: choice.measured(
+                        choice.OWN, code, end, args.model, origin, args, log, settings
+                    )
+                )
+
+            log("Motores instalados · " + ", ".join([choice.OWN, *names]))
+            decision = choice.decide(
+                names, path, args.model, checked["sha256"], args, log, None if problem else reference
+            )
+            if not decision["engine"]:
+                raise RuntimeError(f"Ningún motor instalado puede con este modelo. {choice.OWN} · {problem}")
+            if decision["engine"] != choice.OWN:
+                if args.json:
+                    text = dict(system=overview, choice=decision, integrity=dict(checked, precision=kinds))
+                    print(json.dumps(text, ensure_ascii=False, allow_nan=False))
+                    return 0
+                print("\n" + "\n".join(choice.explain(decision)))
+                if args.bench or not (
+                    args.ask or args.run or (interactive and confirm("¿Ejecutar el modelo?"))
+                ):
+                    return 0
+                open_with(decision["engine"], path, args, log)
+                return 0
         result = dict(
             data,
             system=overview,
@@ -427,12 +511,15 @@ def main(argv=None):
             fastest=winners(data["results"], args.metric),
             different_answers=differences(data["results"]),
             integrity=dict(checked, precision=kinds),
+            choice=decision,
         )
         result["measured_at"] = row.get("measured_at", data["measured_at"])
         if args.json:
             print(json.dumps(result, ensure_ascii=False, allow_nan=False))
             return 0
         render(result)
+        if decision:
+            print("\n" + "\n".join(choice.explain(decision)))
         if args.bench or not (args.ask or args.run or (interactive and confirm("¿Ejecutar el modelo?"))):
             return 0
         # The user can wait arbitrarily long at the prompt.
@@ -443,18 +530,7 @@ def main(argv=None):
         )
         log("Cargando la configuración seleccionada…")
         with serve(exe, model, current, plan, args.context) as session:
-            if args.ask:
-                session.chat(args.ask)
-            else:
-                log("Consultas independientes, sin historial. Pulsa Intro para salir.")
-                while True:
-                    try:
-                        message = input("\nPregunta > ").strip()
-                    except EOFError:
-                        break
-                    if not message:
-                        break
-                    session.chat(message)
+            talk(session, args, log)
         return 0
     except KeyboardInterrupt:
         print("\nInterrumpido.", file=sys.stderr)

@@ -104,6 +104,28 @@ Revisa el modelo, la CPU, la RAM total, las GPU, los controladores detectados, e
 de prueba antes de reutilizarlos. Vuelve a comprobar la memoria libre antes de cargar.
 Los perfiles contienen medidas y huellas de las respuestas de control. Las conversaciones se mantienen fuera del perfil.
 
+## Elección automática de motor
+
+`planlock MODELO` busca Seppia, PolyStrata, Strata, Maya y Magnitude. Si encuentra alguno que conserve la precisión, lo
+mide junto a llama.cpp la primera vez y recuerda el resultado. Solo sustituye a llama.cpp un motor que:
+
+- abra ese mismo archivo y guarde la conversación en 16 bits;
+- acierte al menos las mismas comprobaciones;
+- tarde más de un 5 % menos, con todas sus rondas más rápidas.
+
+En caso de empate se queda con llama.cpp. Si llama.cpp no puede abrir el modelo, usa el más rápido de los demás. Vuelve
+a medir cuando cambia el motor, el archivo, el equipo o Planlock. Si un motor rechaza un modelo lo recuerda 30 días, y si
+falla durante la medición, uno. `--refresh` lo repite todo. El tiempo de carga no cuenta en la elección.
+
+| Comando | Resultado |
+|---|---|
+| `planlock MODELO --engine llama.cpp` | Usa llama.cpp sin comparar. |
+| `planlock MODELO --engine magnitude` | Abre el modelo con ese motor sin medir. |
+| `planlock MODELO --accept-compression` | Admite motores que comprimen la memoria de la conversación. |
+
+Magnitude guarda por defecto esa memoria en 8 bits para las claves y 4 para los valores en casi todos los modelos, y su
+servicio no permite cambiarlo. Lo indica su código, no el motor en marcha. Por eso no se elige sin permiso.
+
 ## Comparar motores
 
 Planlock puede medir con las mismas pruebas y el mismo reloj cualquier motor local que ofrezca la API de chat de
@@ -222,6 +244,5 @@ El estudio sobre entrenamiento distribuido tiene pruebas y criterios independien
 - Medir la caché de expertos con Qwen3.6-35B-A3B. Su versión UD-Q4_K_M ocupa 22,7 GB en un solo archivo y, según su
   código o su documentación, la admiten también PolyStrata y Seppia. Con Magnitude no se ha confirmado esa versión.
 - Abrir modelos repartidos en varios archivos. Sin eso no funciona Qwen4-35B-A3B de Unsloth, que viene en dos.
-- Elegir el motor automáticamente con `planlock MODELO`: detectar los instalados, medir los compatibles y guardar
-  el más rápido. Hoy hay que medirlos uno a uno con `--measure` y verlos con `--compare`.
+- Probar la elección automática con un motor externo real que conserve la precisión.
 - Ofrecer un servidor propio y recomendar modelos según el equipo.

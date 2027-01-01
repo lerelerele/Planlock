@@ -46,6 +46,10 @@ FORMATS = {
 # Engines that run models found or added beforehand, with the options that their owner chose.
 ADDED = ("strata", "magnitude")
 LINUX = ("capy", "ninfer")
+# Engines for GGUF files that Planlock may start by itself.
+OPEN = ("seppia", "polystrata", "strata", "maya", "magnitude")
+# Magnitude stores keys in 8 bits and values in 4, and its service has no option to change it.
+COMPRESSED = {"magnitude": "k8v4"}
 # Published Capy files, the launcher of each one and its options for one card. None needs two.
 CAPY = (
     ("27b_gsq", "serve-27b-16gb.sh", []),
@@ -69,6 +73,10 @@ MAYA = {
     "ik2": r"\bik2|inkling[-_.]?2",
     "ds4": r"\bds4|deepseek[-_.]?v?4",
 }
+
+
+class Busy(RuntimeError):
+    """The engine is already open. Nothing is wrong with the model."""
 
 
 def known(engine):
@@ -132,6 +140,18 @@ def locate(engine):
     if not found:
         raise FileNotFoundError(f"No encuentro {title}. Instálalo o indica su carpeta en {variable}.")
     return [found]
+
+
+def found():
+    """Installed engines that open GGUF. Other programs are also called maya or strata, so the PATH is not enough."""
+    names = []
+    for engine in OPEN:
+        sure = os.getenv("PLANLOCK_" + engine.upper()) or any(p.is_file() for p in known(engine))
+        if sure or engine in ("seppia", "polystrata", "magnitude"):
+            with contextlib.suppress(OSError, ValueError):
+                locate(engine)
+                names.append(engine)
+    return names
 
 
 def line(command, *args):
@@ -359,7 +379,7 @@ def ninfer(command, target, network, context, env, folder):
 def magnitude(command, target, network, context, env, folder):
     """One service for all its models. It takes the port from the environment."""
     env["MAGNITUDE_PORT"] = str(network[-1])
-    return [*command, "serve"], dict(kv=None, context=None)
+    return [*command, "serve"], dict(kv=COMPRESSED["magnitude"], context=None)
 
 
 PREPARE = dict(
@@ -514,6 +534,22 @@ def named(path, name):
             link.unlink()
 
 
+@contextlib.contextmanager
+def launch(engine, path, name, log, context):
+    """Serve a GGUF file with any engine that opens them."""
+    target = path
+    if engine == "strata":
+        target, context = strata_model(path), None
+    elif engine == "magnitude":
+        context = None
+    with (
+        contextlib.nullcontext(target) if engine in ADDED else named(target, name) as file,
+        serve(engine, file, log, context) as (end, settings),
+    ):
+        end.choose(settings.get("served"))
+        yield end, settings
+
+
 def halt(proc):
     """End the launcher, its server and its engine. Only the processes started here."""
     if os.name == "nt":
@@ -618,11 +654,12 @@ def serve(engine, target, log, context=None):
                 while not loaded(engine, end, command, target, env, settings, log):
                     if proc.poll() is not None:
                         text = file.read_text(encoding="utf-8", errors="replace")
-                        raise RuntimeError(f"{title} no arrancó · " + tail(text))
+                        kind = Busy if "already running" in text else RuntimeError
+                        raise kind(f"{title} no arrancó · " + tail(text))
                     if time.monotonic() - start > LOAD_S:
                         raise TimeoutError(f"{title} agotó el tiempo de carga. {settings.get('wait') or ''}".strip())
                     if engine == "magnitude" and b"server will resume when" in file.read_bytes():
-                        raise RuntimeError("Magnitude ya está abierto o actualizándose. Ciérralo y repite la medición")
+                        raise Busy("Magnitude ya está abierto o actualizándose. Ciérralo y repite la medición")
                     time.sleep(0.5)
                 text = file.read_text(encoding="utf-8", errors="replace")
                 tuned = re.search(r"autotune profile applied \(.*?\): (.*)", text)
