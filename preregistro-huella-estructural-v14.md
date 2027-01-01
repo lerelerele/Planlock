@@ -189,6 +189,24 @@ Tres precisiones obligatorias:
 Si el operador no es lineal, o su componente TP no encaja en ninguna fila de la
 fase 2 → `Opaque`.
 
+#### 1.3.4 Bifurcaciones (enmienda de E0 del 2026-12-31)
+
+Una sola comunicación puede alimentar a varios operadores con roles distintos,
+o su cotangente reunir la contribución de varios. Se cuenta **una** plantilla y
+su rol en ese extremo es:
+
+1. Entre los roles conocidos de los operadores implicados, el primero en orden
+   alfabético ASCII.
+2. `Opaque` solo si no hay ningún rol conocido.
+
+La regla no depende del orden de ejecución, que §1.8 Q1 declara irrelevante.
+Se aplica a activaciones y a sus cotangentes, nunca a pesos atados: esos siguen
+§1.6.4.A. El nombre del módulo que contiene a los operadores no interviene.
+
+Caso calibrado: en el `PE_moe` la entrada de MLA alimenta a `wq` (`ColLinear`)
+y a `wkv_a` (`TPReplicatedLinear`); el rol es `ColLinear`. La entrada de un
+bloque alimenta a la normalización y a la suma residual; el rol es `Norm`.
+
 **Por qué fases y no guardas negativas.** Un "todos los anteriores" textual es
 correcto hoy y frágil mañana: con fases, un rol nuevo añadido a la fase 1
 **preempta automáticamente** al fallback lineal, sin reescribir nada.
@@ -615,6 +633,13 @@ algebraicamente equivalente (por ejemplo `L + (L - L_moe)` o
 
 - `2·L`: en el PE dense, `w1` y `w3` del `FeedForward` SwiGLU tienen la misma
   plantilla estructural en cada capa (ambos son `ColLinear` de `D` a `F`).
+  También, en ambos PEs, el `ReduceScatter` de activación `RowLinear → Opaque`
+  sobre `tp`: la proyección de salida de la atención y la de la rama FFN de
+  cada bloque. En el `PE_moe` esa rama es la FFN dense (`L - L_moe`) o la de
+  expertos compartidos (`L_moe`), y el total es `2·L`. `MoE` y
+  `SharedExperts` son nombres de módulos, no roles de §1.3: los expertos
+  compartidos se clasifican por sus lineales y la suma que los consume es
+  `Opaque`.
 - `2·L_moe`: `w1/w3` de los expertos compartidos y enrutados; en cada capa
   MoE ambas matrices tienen la misma plantilla dentro de su familia densa o
   dispersa, respectivamente.
@@ -629,21 +654,13 @@ algebraicamente equivalente (por ejemplo `L + (L - L_moe)` o
   modelo de depuración con `L = 6`, en un proceso CPU con pesos FP32 y
   atención SDPA. Las seis normalizaciones de anchura `Rkv` del `PE_moe` tienen
   otra firma y no entran en esta clave.
-- `2·L - L_moe`: en el `PE_moe`, el `ReduceScatter` de activación
-  `RowLinear → Opaque` sobre `tp`, que reúne la proyección de salida de la
-  atención de cada bloque (`L`) y la de la rama FFN dense de los bloques sin
-  MoE (`L - L_moe`). La calibración reprodujo por separado las siete
-  proyecciones del modelo de depuración (`L = 6`, `L_moe = 5`) y registró un
-  `ReduceScatter` por proyección y proceso. Esa reproducción aisló cada
-  proyección con dos procesos CPU y Gloo e impuso la partición de entrada; no
-  es la ejecución nativa.
 
 La regla fija cómo se escribe una suma, no qué ocurrencias colapsan: eso lo
-decide la igualdad de los siete campos. La asignación de `2·L + 1` y
-`2·L - L_moe` a las plantillas citadas sigue sujeta a la conciliación con la
-ejecución nativa de §8.3.3; si la traza nativa muestra otros consumidores u
-otras distribuciones, las huellas de referencia se corrigen antes de cerrar
-E0.
+decide la igualdad de los siete campos. Una traza nativa NCCL del `PE_moe`
+(2026-12-31, ocho GPU) es compatible con `2·L` y `2·L + 1` en esas plantillas
+(`e0-nccl-pe-moe-trace-evidence.json`). Las plantillas del `PE_dense` siguen
+pendientes de su propia traza; si esta muestra otra cosa, las huellas de
+referencia se corrigen antes de cerrar E0.
 
 **Consecuencia para el estudio.** Un PR que cambie el número de ocurrencias de
 una plantilla ya no cae en `HUELLA_NO_DERIVABLE` por falta de término: produce
@@ -684,6 +701,10 @@ shardeado viola T1.
 - **Q2 — microbatch.** Los sitios que difieren solo en índice de microbatch
   colapsan. Cada arista `pp` cuenta **una vez**, con multiplicidad del grafo de
   etapas (`P-1` en cadena lineal), **nunca** por número de microbatches.
+  *(Enmienda de E0 del 2026-12-31.)* Lo mismo vale para los trozos de
+  secuencia en que se calcula la pérdida: los sitios que difieren solo en el
+  índice del trozo colapsan y la `firma_tensor` usa la extensión completa, no
+  la del trozo. No se extiende a otros bucles.
 - **Q3 — recompute.** Un sitio cuya única causa es la rematerialización de otro
   ya presente colapsa en él.
 
@@ -694,6 +715,28 @@ un plan distinto.
 
 **Fuera de alcance por construcción:** orden de ejes tensoriales (layout), pico
 de HBM, métricas temporales, fusión de kernels, algoritmo NCCL, plan físico.
+
+**Comunicaciones auxiliares excluidas (enmienda de E0 del 2026-12-31).** No
+generan plantilla las comunicaciones cuya única función sea una de estas:
+
+- norma global del gradiente para su recorte;
+- recuento de tokens válidos, métricas y registro;
+- negociación del pipeline (conexión previa y metadatos de etapa) y barreras.
+
+La lista es **cerrada**: cualquier otra comunicación del paso de entrenamiento
+genera plantilla. La norma y el recuento de tokens válidos influyen en la
+actualización de parámetros; se excluyen porque solo transportan agregados
+escalares.
+Consecuencia asumida: un PR que solo cambie estas comunicaciones produce
+`delta = ∅`. La inicialización y lo que ocurre fuera del paso de entrenamiento
+tampoco entran.
+
+**El sesgo de expertos sí entra.** Sus recuentos por experto modifican el
+estado del modelo y el encaminamiento de los pasos siguientes. Son
+`control_metadata` con forma `{(expert,E)}` y generan dos `AllReduce` por capa
+MoE: sobre `tp` y sobre los ejes de datos. Si una llamada apila los recuentos
+de varias capas, se descompone por capa, como los bloques de FSDP: el
+empaquetado pertenece al plan físico.
 
 ### 1.9 `HUELLA_NO_DERIVABLE`
 
@@ -1186,13 +1229,16 @@ cobertura_posible    = 1 − FUERA_DE_PE / 30
    expertos enrutados conservan el shard de secuencia con EP y no introducen
    otra colectiva TP.
 
-   Son ocho filas de familia y siete claves de huella: la salida MLA (`L`) y la
-   salida del FFN dense (`L_dense = L - L_moe`) tienen los siete campos
-   idénticos y colapsan en una plantilla con multiplicidad `2·L - L_moe`
-   (§1.7). Por la misma regla, las filas de parámetro y gradiente de las
-   normalizaciones de bloque y de la normalización final colapsan con
-   `2·L + 1`. Tras el colapso, el mapa candidato tiene 28 plantillas en
-   `PE_dense` (34 filas de familia) y 41 en `PE_moe` (44 filas).
+   Son ocho filas de familia y cuatro claves de huella: las salidas de MLA, FFN
+   dense y expertos compartidos colapsan en `RowLinear → Opaque` con
+   multiplicidad `2·L`, y las entradas de MLA (§1.3.4), FFN dense y expertos
+   compartidos en `Norm → ColLinear`, también con `2·L` (§1.7). Las filas de parámetro y
+   gradiente de las normalizaciones de bloque y de la normalización final
+   colapsan con `2·L + 1`. Tras el colapso, el mapa candidato tiene 28
+   plantillas en `PE_dense` (34 filas de familia) y 38 en `PE_moe` (44 filas).
+   La traza nativa mostró que ese mapa omitía cotangentes, reducciones TP de
+   gradientes y la pérdida. El candidato completo, con 37 y 54 plantillas tras
+   aplicar §1.3.4 y §1.8, es `e0-fingerprint-candidate.json`.
 
    El cruce `framework_template_coverage_audit` exige que cada evento simbólico
    FSDP, HSDP y pipeline tenga al menos una expansión de siete campos con el

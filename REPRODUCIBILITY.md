@@ -118,11 +118,22 @@ sum rule: a template that collapses several occurrences carries the sum of
 their multiplicities, written in one canonical form that depends only on the
 total. `scripts/e0_map.py::canonical_sum` implements it and reproduces every
 expression calibrated so far, including `2·L + 1` for the `D`-wide
-normalization weights (five templates across both PEs) and `2·L - L_moe` for
-the `PE_moe` TP reduce-scatter of the attention and dense-FFN output
-projections. The supporting calibration for those two is CPU-only
-(`docs/E010/RUTAS.md`), so their assignment is conditional on the native trace
-below. The map's `in_v14` field still means "listed by v14 before the E0
+normalization weights (five templates across both PEs). The archived map also
+lists `2·L - L_moe` for the `PE_moe` TP reduce-scatter of the attention and
+dense-FFN output projections; it only arises because that map uses the module
+names `MoE` and `SharedExperts` as roles, which §1.3 does not define. With the
+role correction of `docs/E010/INICIO-03.md` the shared experts join the same
+template and its multiplicity is `2·L`, leaving 39 `PE_moe` templates.
+`scripts/e0_native_reconcile.py <trace-folder> <map.json> [output.json]` checks
+the corrected map against a native `PE_moe` trace; its result is
+`e0-nccl-pe-moe-trace-evidence.json`. The `PE_dense` assignments still await
+their own native trace. `scripts/e0_complete_map.py <map.json> <output.json>`
+adds the backward and loss communications and writes the complete candidate
+(`e0-fingerprint-candidate.json`, 37 and 54 templates), and
+`scripts/e0_template_reconcile.py <trace-folder> <complete-map.json>` compares
+every call of a schema 3 trace with it. The map applies three
+protocol rules added on 2026-12-31: forks (§1.3.4), loss chunks (§1.8 Q2) and the
+closed list of auxiliary communications (§1.8). The map's `in_v14` field still means "listed by v14 before the E0
 amendments", so archived maps remain reproducible byte for byte.
 Both storage catalogs now emit and validate the complete §1.6 tensor signature
 for each logical parameter family: canonical semantic axes and expressions,
@@ -443,6 +454,66 @@ only verifies local devices and a short local collective. Distributed
 training, FlexAttention compilation, memory use and convergence remain to
 be tested.
 
+### Imagen Docker para Vast
+
+La instalación de PyTorch 2.16.0 (CUDA 13.2) y de las dependencias de
+TorchTitan puede tardar decenas de minutos con la GPU ya en facturación.
+La imagen `ghcr.io/lerelerele/planlock-e0-trace` parte de
+`vastai/pytorch:cuda-13.2.1-auto` y deja preparado el mismo entorno que
+construye `scripts/e0_native_trace_bootstrap.sh`: Python 3.12 del sistema,
+`torch==2.16.0` desde `https://pypi.org/simple` (queda `2.16.0+cu132`),
+TorchTitan en `9a711521ac2973fe230a3f38efc6aedfc7d1f9c6` y las mismas
+restricciones de tokenizers. No incluye el checkout de Planlock ni secretos.
+El lanzador reutiliza `/opt/planlock-e0` si está presente, comprueba la
+versión de torch, el commit de TorchTitan y `pip check`, y se detiene si
+algo no coincide. Sin esa imagen el bootstrap se comporta como antes.
+
+Publicar la imagen:
+
+1. En GitHub, ejecutar el workflow `e0-trace-image` (`workflow_dispatch`)
+   o esperar a un push que cambie el Dockerfile o el bootstrap.
+2. Las etiquetas publicadas son el SHA del commit y el nombre de la rama,
+   por ejemplo `ghcr.io/lerelerele/planlock-e0-trace:claude-nice-allen-k0arhm`.
+3. El paquete de GHCR nace privado. Hay que hacerlo público una vez, o
+   rellenar en la plantilla de Vast el usuario y un token de lectura del
+   registro (`-u USUARIO -p TOKEN ghcr.io`).
+
+Si el runner de GitHub se queda sin disco (la imagen base ocupa unos 32 GB
+ya descomprimida), construirla en una instancia barata de Vast, CPU o 1 GPU,
+con al menos 80 GB de disco:
+
+```text
+git clone -b <rama> https://github.com/lerelerele/Planlock.git
+cd Planlock
+docker build -t ghcr.io/lerelerele/planlock-e0-trace:<rama> docker/e0-trace
+echo "$GHCR_TOKEN" | docker login ghcr.io -u <usuario> --password-stdin
+docker push ghcr.io/lerelerele/planlock-e0-trace:<rama>
+```
+
+Plantilla de Vast:
+
+- Imagen: `ghcr.io/lerelerele/planlock-e0-trace:<etiqueta>`
+- Modo de arranque: Jupyter + SSH
+- Disco: 80 GB como mínimo
+- No añadir puertos inválidos. Un valor como `-p 72299:72299` supera 65535
+  y no es un puerto TCP. Jupyter y SSH ya publican 8080 y 22.
+
+En el nodo, clonar la rama revisada y lanzar primero la comprobación previa:
+
+```text
+git clone -b claude/nice-allen-k0arhm https://github.com/lerelerele/Planlock.git
+cd Planlock
+PE=PE_moe PREFLIGHT_ONLY=1 bash scripts/e0_native_trace_bootstrap.sh
+```
+
+Si `probe-node0.txt` muestra `sum=36`, lanzar el paso real:
+
+```text
+PE=PE_moe bash scripts/e0_native_trace_bootstrap.sh
+```
+
+Copiar el `.tar.gz` antes de liberar la máquina.
+
 For PE_dense the frozen configuration requires 32 GPUs. For example, on
 eight nodes with four GPUs each, set the same new RUN_ID on every node to
 prevent mixing attempts. Start with node 0. Set NODE_RANK from 0 to 7 and
@@ -462,7 +533,9 @@ directory. Audit the single-node directory or the merged directory with
 python scripts/e0_native_trace.py --audit /path/to/trace
 ~~~
 
-The offline audit needs Python only. Schema 2 ties each node's file inventory
+The offline audit needs Python only. Schema 3 adds module, placement, parameter and pipeline-edge context, and the
+audit rejects a trace without it. Schema 2 remains valid but cannot feed
+`scripts/e0_template_reconcile.py`. Both schemas tie each node's file inventory
 to its job and checks the manifest, pinned source, device metadata, completion
 on every rank, step coverage, group membership, tensor metadata and collective
 order. It compares point-to-point payload counts within the group and permits

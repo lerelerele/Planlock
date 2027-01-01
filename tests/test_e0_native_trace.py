@@ -13,14 +13,22 @@ import e0_native_trace as native  # noqa: E402
 
 
 def event(index, group_name, group, members, op="all_gather", step=1):
-    return dict(index=index, op=op, api="c10d", call=op, group_name=group_name, group=group,
+    row = dict(index=index, op=op, api="c10d", call=op, group_name=group_name, group=group,
                 members=members, step=step, phase="forward_backward" if step else None,
-                shapes=[[4]], dtypes=["float32"], tensor_bytes=16, sites=["torchtitan/test.py:1:test"])
+                shapes=[[4]], dtypes=["float32"], tensor_bytes=16, sites=["torchtitan/test.py:1:test"],
+                module="layers.0", backward=None)
+    if group == "tp":
+        row["redistribution"] = dict(mesh=["tp"], source=["S(1)"], target=["R"], shape=[1, 8, 4])
+    if group == "fsdp":
+        row["parameters"] = [dict(name="layers.0.norm.weight", shape=[4])]
+    if group == "pp":
+        row["edge"] = dict(direction="activation", end=op, stage=0 if op == "send" else 1)
+    return row
 
 
 def write_trace(folder, *, backend="nccl", smoke=False, world=8, mutate=None,
                 mutate_run=None, dispatch=False, dense=False):
-    """Synthetic schema 2 example. The seal is computed AFTER any semantic mutation."""
+    """Synthetic schema 3 example. The seal is computed AFTER any semantic mutation."""
     size = 32 if dense else 8
     nproc = 4 if dense else 8
     for node in range(size // nproc):
@@ -77,6 +85,17 @@ class AuditTest(unittest.TestCase):
         self.assertTrue(summary["claims"]["native_nccl_trace"])
         self.assertFalse(summary["claims"]["e0_closed"])
         self.assertFalse(summary["claims"]["e6_computed"])
+
+    def test_schema_2_needs_no_context_and_schema_1_is_refused(self):
+        def downgrade(schema):
+            def change(rank, data):
+                data["schema"] = schema
+                for row in data["events"]:
+                    for key in ("module", "backward", "redistribution", "parameters", "edge"):
+                        row.pop(key, None)
+            return dict(mutate=change, mutate_run=lambda node, run: run.update(schema=schema))
+        self.assertEqual(self.audit(**downgrade(2))["status"], native.COMPLETE)
+        self.assertEqual(self.audit(**downgrade(1))["status"], "INCOMPLETE")
 
     def test_smoke_test_is_never_evidence(self):
         summary = self.audit(backend="gloo", smoke=True)
@@ -140,6 +159,14 @@ class AuditTest(unittest.TestCase):
             "no_messages": lambda d: d["events"][2].update(op="recv", call="recv"),
             "no_step_metadata": lambda d: d.update(completed_steps=0),
             "bad_members": patch_event(members=[0, 7]),
+            "no_module": lambda d: d["events"][1].pop("module"),
+            "no_placement": lambda d: d["events"][1].pop("redistribution"),
+            "uneven_placement": lambda d: d["events"][1]["redistribution"].update(target=[]),
+            "no_edge": lambda d: d["events"][2].pop("edge"),
+            "wrong_edge": lambda d: d["events"][2]["edge"].update(end="recv"),
+            "no_parameters": lambda d: d["events"][3].pop("parameters"),
+            "empty_parameters": lambda d: d["events"][3].update(parameters=[]),
+            "mixed_schema": lambda d: d.update(schema=2),
             "unregistered": patch_event(group_name=None, group="unresolved"),
         }
         for name, change in cases.items():

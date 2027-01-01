@@ -5,7 +5,9 @@ import os
 import tempfile
 from pathlib import Path
 
-SCHEMA = 2
+# Schema 3 adds module, placement, parameter and pipeline-edge context to schema 2.
+SCHEMA = 3
+SUPPORTED_SCHEMAS = (2, 3)
 WORLD_SIZES = {"PE_moe": 8, "PE_dense": 32}
 MANIFEST_DIGEST = "5fab96c2a14b9858179082ca7f5a26ebe6bc051f08da4c1d7d98d24fee357af2"
 COMPLETE = "NATIVE_NCCL_TRACE_COMPLETE"

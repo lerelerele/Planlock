@@ -1,9 +1,12 @@
 """Resolve exact names locally and inspect GGUF without loading any weights."""
 
+import contextlib
 import hashlib
 import json
 import os
 import re
+import secrets
+import shutil
 import struct
 from dataclasses import dataclass
 from pathlib import Path
@@ -13,7 +16,12 @@ ROOT = Path(__file__).resolve().parents[1]
 PILOT = Path(os.environ.get("PLANLOCK_DATA", ROOT.parent / "Planlock-datos")).expanduser() / "E019"
 # The local 20B copy has a chat template compatible with the measured server.
 PILOT_MODELS = {"gpt-oss:20b": "gpt20.gguf", "gpt-oss:120b": "120b/gpt-oss-120b-MXFP4.gguf"}
-ALIAS = re.compile(r"[a-z0-9][a-z0-9_.-]*(?:/[a-z0-9][a-z0-9_.-]*)?(?::[a-z0-9][a-z0-9_.-]*)?", re.I)
+# Ollama keeps the host in the name of the models that it downloads from Hugging Face.
+ALIAS = re.compile(
+    r"(?:(?:hf|huggingface)\.co/(?=[^/]+/))?"
+    r"[a-z0-9][a-z0-9_.-]*(?:/[a-z0-9][a-z0-9_.-]*)?(?::[a-z0-9][a-z0-9_.-]*)?",
+    re.I,
+)
 
 
 def require(ok, message):
@@ -28,14 +36,34 @@ def paths():
     return base.resolve(), models.resolve()
 
 
+@contextlib.contextmanager
+def workspace(parent):
+    """A temporary folder whose files can be moved to parent.
+
+    On Windows, the folders of tempfile are private, and so are the files moved out of them. What an
+    administrator installs would be hidden from the normal windows of the same person.
+    """
+    folder = parent / f"tmp-{secrets.token_hex(8)}"
+    folder.mkdir()
+    try:
+        yield folder
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
 def catalog():
     """Only enumerate paths. Do not query or start a running Ollama service."""
     entries = {}
     ollama = Path(os.environ.get("OLLAMA_MODELS", Path.home() / ".ollama" / "models")).expanduser()
-    top = ollama / "manifests" / "registry.ollama.ai"
-    for manifest in sorted(top.glob("*/*/*")):
-        owner, model, tag = manifest.relative_to(top).parts
-        name = ("" if owner == "library" else owner + "/") + model + ":" + tag
+    top = ollama / "manifests"
+    hosts = ("registry.ollama.ai", "hf.co", "huggingface.co")
+    for manifest in (m for host in hosts for m in sorted((top / host).glob("*/*/*"))):
+        host, owner, model, tag = manifest.relative_to(top).parts
+        name = f"{owner}/{model}:{tag}"
+        if host != hosts[0]:
+            name = f"{host}/{name}"
+        elif owner == "library":
+            name = f"{model}:{tag}"
         if not ALIAS.fullmatch(name):
             continue
         try:
@@ -106,12 +134,16 @@ class Model:
     index_end: int = 0
     table: int = 0
     kv_heads: tuple = ()
+    types: tuple = ()  # (tensor type code, bytes)
+    tied: int = 0  # Word table that the engine copies to the GPU when there is no separate output.
+    step: int = 0  # Upper bound of the working memory for each token read at once, in bytes.
 
     @property
     def weights(self):
         return self.size - self.head
 
 
+PER_LAYER = (".attention.head_count_kv", ".attention.sliding_window_pattern")
 # GGUF v2/v3 scalar codes. Strings and arrays are length-prefixed.
 _SCALAR = {0: "B", 1: "b", 2: "H", 3: "h", 4: "I", 5: "i", 6: "f", 7: "?", 10: "Q", 11: "q", 12: "d"}
 
@@ -140,6 +172,8 @@ def inspect(path):
         meta = {}
         rope_offset = 0
         kv_heads = ()
+        rows = {}
+        vocabulary = 0
         for _ in range(fields):
             key, t = string(), number("I")
             if t in _SCALAR:
@@ -151,6 +185,8 @@ def inspect(path):
                     skip(number("Q"))
             elif t == 9:
                 typ, n = number("I"), number("Q")
+                if key == "tokenizer.ggml.tokens":
+                    vocabulary = n
                 if key == "qwen35.rope.dimension_sections" and typ == 5 and n == 3:
                     pos = f.tell()
                     if [number("i") for _ in range(3)] == [11, 11, 10]:
@@ -160,6 +196,8 @@ def inspect(path):
                     values = tuple(number("I") for _ in range(n))
                     meta[key] = max(values)
                     kv_heads = (pos - 16, values)
+                elif typ in (4, 5, 7) and n <= 8192 and key.endswith(PER_LAYER):
+                    rows[key] = [number(_SCALAR[typ]) for _ in range(n)]
                 elif typ == 8:
                     require(n <= 4_000_000, "Tabla GGUF excesiva")
                     for _ in range(n):
@@ -181,11 +219,12 @@ def inspect(path):
             "Alineación GGUF inválida",
         )
         table = f.tell()
-        offsets = []
+        offsets, kinds = [], {}
         for _ in range(count):
             name, dims = string(), number("I")
             require(1 <= dims <= 4, "Dimensión GGUF inválida")
-            skip(8 * dims + 4)
+            skip(8 * dims)
+            kinds[name] = number("I")
             offsets.append((number("Q"), name))
         index_end = f.tell()
         start = (index_end + align - 1) // align * align
@@ -202,9 +241,12 @@ def inspect(path):
         offsets[0][0] == 0 and len(set(k for _, k in offsets)) == count, "Índice de tensores inválido"
     )
     layers = [0] * blocks
-    output = experts = 0
+    types = {}
+    output = experts = words = 0
+    separate = "output.weight" in kinds
     for (offset, name), (end, _) in zip(offsets, offsets[1:] + [(size - start, "")], strict=True):
         require(offset % align == 0 and offset < end, "Tensores GGUF truncados o solapados")
+        types[kinds[name]] = types.get(kinds[name], 0) + end - offset
         match = re.match(r"blk\.(\d+)\.", name)
         if match:
             idx = int(match[1])
@@ -212,6 +254,8 @@ def inspect(path):
             layers[idx] += end - offset
         if "_exps." in name:
             experts += end - offset
+        if name == "token_embd.weight" and not separate:
+            words = end - offset
         if name.startswith(("output.", "output_norm.")):
             output += end - offset
     require(all(layers), "Hay bloques GGUF sin tensores")
@@ -219,7 +263,16 @@ def inspect(path):
     dim = prop("embedding_length") // max(1, heads)
     width = prop("attention.key_length", dim) + prop("attention.value_length", dim)
     # Approximation for a full, unquantized KV cache. Runtime memory is also monitored.
-    kv = 2 * prop("attention.head_count_kv", heads) * width * blocks
+    # Some families give these values layer by layer, and use narrower heads in the sliding layers.
+    # Those keep less than the whole context, so this is still an upper bound.
+    per_layer = rows.get(arch + ".attention.head_count_kv", ())
+    if len(per_layer) != blocks or min(per_layer) < 0:
+        per_layer = [prop("attention.head_count_kv", heads)] * blocks
+    sliding = rows.get(arch + ".attention.sliding_window_pattern", ())
+    if len(sliding) != blocks:
+        sliding = [False] * blocks
+    narrow = prop("attention.key_length_swa") + prop("attention.value_length_swa") or width
+    kv = 2 * sum(n * (narrow if s else width) for n, s in zip(per_layer, sliding, strict=True))
     pad = rope_offset if arch == "qwen35" and prop("rope.dimension_count") == 64 else 0
     return Model(
         path,
@@ -239,6 +292,9 @@ def inspect(path):
         index_end,
         table,
         kv_heads,
+        tuple(sorted(types.items())),
+        words,
+        4 * (vocabulary + 16 * prop("embedding_length")) if vocabulary else 0,
     )
 
 

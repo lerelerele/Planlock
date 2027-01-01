@@ -2,12 +2,14 @@
 
 import math
 import os
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 
 from .models import MIB, require
 
 GPU_MARGIN = 1152
 RAM_MARGIN = 3072
+# Tokens read at once. The first is the frugal default and the rest need spare GPU memory.
+BATCHES = (128, 512, 1024, 2048)
 
 
 @dataclass(frozen=True)
@@ -20,6 +22,7 @@ class Plan:
     ram_need: int
     gpu_need: tuple
     commit_need: int
+    batch: int = BATCHES[0]
 
     @property
     def label(self):
@@ -28,7 +31,7 @@ class Plan:
         device = "+".join(self.devices)
         if self.gpu_cache:
             return f"{device} · expertos {self.gpu_cache}/{self.ram_cache} MiB en GPU/RAM"
-        return f"{device} · {self.layers} capas"
+        return f"{device} · {self.layers} capas" + reading(self.batch)
 
     def record(self):
         return {k: list(v) if isinstance(v, tuple) else v for k, v in asdict(self).items()}
@@ -56,6 +59,31 @@ class Plan:
                 ]
             )
         return args
+
+
+def reading(batch):
+    return "" if batch == BATCHES[0] else f" · lectura en bloques de {batch}"
+
+
+def widen(plan, model, context, batch):
+    """The same placement reading more tokens at once, or None when its cost is not known."""
+    if (
+        batch not in BATCHES[1:]
+        or batch > context
+        or not model.step
+        or not plan.devices
+        or plan.gpu_cache
+        or plan.batch != BATCHES[0]
+    ):
+        return None
+    extra = math.ceil((batch - plan.batch) * (model.step + 8 * context) / MIB)
+    return replace(
+        plan,
+        batch=batch,
+        gpu_need=tuple(n + extra for n in plan.gpu_need),
+        ram_need=plan.ram_need + extra,
+        commit_need=plan.commit_need + extra,
+    )
 
 
 def fits(plan, host):
@@ -107,7 +135,7 @@ def candidates(model, host, context, prior=()):
             continue
         selected = []
         # For b13815 the output, if present, counts as the first offloaded layer.
-        offloaded = model.output
+        offloaded = model.output + model.tied
         for ngl in range(1, count + 2):
             if ngl > 1:
                 offloaded += model.layers[-(ngl - 1)]
@@ -115,8 +143,9 @@ def candidates(model, host, context, prior=()):
             if device_mib == 0:
                 continue
             need = tuple(math.ceil(device_mib * a / sum(available)) + GPU_MARGIN for a in available)
-            ram = full + kv + RAM_MARGIN + 768 - (0 if host.shared else device_mib)
-            commit = full + kv + 2048 if os.name == "nt" else ram
+            tied = math.ceil(model.tied / MIB)
+            ram = full + tied + kv + RAM_MARGIN + 768 - (0 if host.shared else device_mib)
+            commit = full + tied + kv + 2048 if os.name == "nt" else ram
             p = Plan(ngl, names, weights, 0, 0, ram, need, commit)
             if fits(p, host):
                 selected.append(p)
@@ -141,13 +170,11 @@ def candidates(model, host, context, prior=()):
         # Only enable direct expert I/O for the layouts this adapter can verify.
         if (
             len(group) == 1
-            and model.arch == "gpt-oss"
-            and model.experts
-            and model.expert_bytes
+            and cacheable(model)
             and cache_ops <= host.options
             and not host.shared
         ):
-            static = math.ceil((model.weights - model.expert_bytes) / MIB) + kv
+            static = math.ceil((model.weights + model.tied - model.expert_bytes) / MIB) + kv
             max_cache = min(autocap(model), (group[0].free - static - GPU_MARGIN) // 1024 * 1024)
 
             def cache(gpu, ram, max_cache=max_cache, names=names, static=static):
@@ -175,10 +202,7 @@ def candidates(model, host, context, prior=()):
             for record in saved:
                 cache(record.get("gpu_cache"), record.get("ram_cache"))
             if max_cache >= 2048:
-                for gpu, ram in (
-                    (max_cache, 12288 if full > 32768 else 2048),
-                    (max_cache - 1024, 6144 if full > 32768 else 1024),
-                ):
+                for gpu, ram in cache_sizes(model, max_cache, full):
                     if gpu < 1024:
                         continue
                     ram = min(ram, (host.ram.free - 7168) // 1024 * 1024)
@@ -190,11 +214,35 @@ def candidates(model, host, context, prior=()):
     if len(alternatives) < 2 or prior:
         ram = full + kv + RAM_MARGIN + 768
         add(Plan(0, (), (), 0, 0, ram, (), ram))
+    for record in prior:
+        for p in list(alternatives):
+            wide = widen(p, model, context, record.get("batch"))
+            if wide and wide.record() == record:
+                add(wide)
     return alternatives
+
+
+def cacheable(model):
+    """Architectures whose expert cache has been exercised. The engine itself accepts any MoE."""
+    known = model.arch == "gpt-oss" or model.arch.startswith("qwen")
+    return bool(known and model.experts and model.active and model.expert_bytes)
 
 
 def autocap(model):
     # Avoid allocating the entire bank again as a cache.
-    return min(
-        10240 if model.experts == 128 else 6144, int(model.expert_bytes / MIB * 0.8) // 1024 * 1024
-    )
+    most = int(model.expert_bytes / MIB * 0.8) // 1024 * 1024
+    if model.arch == "gpt-oss":
+        return min(10240 if model.experts == 128 else 6144, most)
+    return most
+
+
+def cache_sizes(model, largest, full):
+    """GPU and RAM caches to try, in MiB. GPT-OSS keeps the sizes measured in E0.19."""
+    if model.arch == "gpt-oss":
+        ram = (12288, 6144) if full > 32768 else (2048, 1024)
+    else:
+        # Let the RAM hold what the GPU cannot, so the disk is only read for the rest.
+        rest = math.ceil((model.expert_bytes / MIB - largest) / 1024) * 1024
+        ram = min(12288, max(2048, rest))
+        ram = (ram, max(1024, ram // 2048 * 1024))
+    return (largest, ram[0]), (largest - 1024, ram[1])

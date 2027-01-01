@@ -10,10 +10,11 @@ import time
 from pathlib import Path
 
 from . import __version__
-from .engine import Incompatible, benchmark, serve
+from .engine import METRICS, Incompatible, benchmark, serve
 from .hardware import graphics, memory, samples
 from .models import file_id, paths, require
-from .planner import candidates, fits
+from .planner import BATCHES, candidates, fits, widen
+from .workloads import PROFILES
 
 
 def reserve():
@@ -39,7 +40,7 @@ def reserve():
 
 def fingerprint(host, model, options):
     identity = dict(
-        schema=1,
+        schema=2,
         application=__version__,
         model=file_id(model.path),
         machine=host.identity(),
@@ -75,13 +76,28 @@ def save(file, value):
         name.unlink(missing_ok=True)
 
 
-def score(row, metric):
-    m = row["median"]
-    return -m["decode_tps"] if metric == "generation" else m["wall_ms"]
+def score(row, metric, profile):
+    """Lower is better. With several uses each weighs the same, whatever its duration."""
+    medians = [row["workloads"][name]["median"] for name in PROFILES[profile]]
+    if metric == "generation":
+        return -sum(math.log(m["decode_tps"]) for m in medians)
+    return sum(math.log(m["wall_ms"]) for m in medians)
 
 
 def signatures(row):
-    return [s["output"] for s in [row["warmup"], *row["rows"]]]
+    """Only the control must match. Longer free text can diverge between devices."""
+    return row["control"]
+
+
+def answers(row):
+    return [r["output"] for name in sorted(row["workloads"]) for r in row["workloads"][name]["rows"]]
+
+
+def differences(results):
+    """Free answers that differ from the first placement, out of all those compared."""
+    first, *others = map(answers, results)
+    pairs = [pair for other in others for pair in zip(first, other, strict=True)]
+    return sum(a != b for a, b in pairs), len(pairs)
 
 
 def valid(row, options):
@@ -89,11 +105,11 @@ def valid(row, options):
         isinstance(row["plan"], dict)
         and isinstance(row["placement"], dict)
         and all(type(row["cost_mib"][k]) is int and row["cost_mib"][k] >= 0 for k in ("ram", "commit"))
-        and len(row["rows"]) == options["rounds"]
-        and all(isinstance(s, str) and len(s) == 64 for s in signatures(row))
-        and all(
-            0 < row["median"][k] < math.inf for k in ("decode_tps", "prompt_tps", "wall_ms", "first_ms")
-        )
+        and len(signatures(row)) == 2
+        and set(row["workloads"]) == set(options["workloads"])
+        and all(len(use["rows"]) == options["rounds"] for use in row["workloads"].values())
+        and all(isinstance(s, str) and len(s) == 64 for s in signatures(row) + answers(row))
+        and all(0 < use["median"][k] < math.inf for use in row["workloads"].values() for k in METRICS)
     )
 
 
@@ -144,8 +160,8 @@ def enough(plan, host, row=None):
     return True
 
 
-def best(data, plans, host):
-    ordered = sorted(data["results"], key=lambda r: score(r, data["protocol"]["metric"]))
+def best(data, plans, host, metric="balanced", profile="auto"):
+    ordered = sorted(data["results"], key=lambda r: score(r, metric, profile))
     for row in ordered:
         for p in plans:
             if row["plan"] == p.record() and enough(p, host, row):
@@ -159,31 +175,38 @@ def measure_plan(exe, host, model, plan, options):
     mapping = host.monitored(plan.devices)
     if mapping:
         before.update({f"gpu{i}": g[3] for i, g in samples(host, mapping, graphics()).items()})
-    with serve(exe, model, host, plan, options["context"]) as session:
-        metrics = benchmark(session, options["rounds"], options["tokens"])
+    with serve(exe, model, host, plan, options["context"], counters=True) as session:
+        metrics = benchmark(session, options)
     cost = {k: max(0, v - metrics["minimum_free_mib"].get(k, v)) for k, v in before.items()}
     return dict(plan=plan.record(), cost_mib=cost, **metrics)
 
 
-def calibrate(exe, host, model, options, log, refresh=False):
+def calibrate(exe, host, model, options, log, refresh=False, metric="balanced", profile="auto"):
+    """The profile only selects. One full measurement serves every profile without repeating it."""
+    wanted_uses = PROFILES[profile]
+    if not refresh:
+        for names in dict.fromkeys((PROFILES["auto"], wanted_uses)):
+            known = dict(options, workloads=list(names))
+            code = fingerprint(host, model, known)
+            old = load(paths()[0] / "profiles" / (code + ".json"), code, known)
+            if old:
+                previous = [r["plan"] for r in old["results"]]
+                plans = candidates(model, host, options["context"], previous)
+                choice = best(old, plans, host, metric, profile)
+                if choice:
+                    return (*choice, old, True)
+    options = dict(options, workloads=list(wanted_uses))
     key = fingerprint(host, model, options)
     store = paths()[0] / "profiles" / (key + ".json")
     old = load(store, key, options)
-    if old and not refresh:
-        previous = [r["plan"] for r in old["results"]]
-        choice = best(old, candidates(model, host, options["context"], previous), host)
-        if choice:
-            return (*choice, old, True)
     plans = candidates(model, host, options["context"])
     require(
         plans, "Sin margen de memoria para un reparto seguro. Libera RAM o VRAM o reduce el contexto."
     )
     accepted, failed = [], []
-    wanted = options["limit"]
-    for i, plan in enumerate(plans):
-        if len(accepted) >= wanted:
-            break
-        log(f"Prueba {i + 1} · {plan.label}")
+
+    def attempt(plan):
+        log(f"Prueba {len(accepted) + len(failed) + 1} · {plan.label}")
         try:
             require(enough(plan, host), "Ha disminuido la memoria libre")
             row = measure_plan(exe, host, model, plan, options)
@@ -195,14 +218,33 @@ def calibrate(exe, host, model, options, log, refresh=False):
                 )
             row["measured_at"] = int(time.time())
             accepted.append(row)
-            log(
-                f"  {row['median']['decode_tps']:.2f} tok/s · primer token {row['median']['first_ms']:.0f} ms"
-            )
+            for name, use in row["workloads"].items():
+                m = use["median"]
+                log(f"  {name} · {m['decode_tps']:.2f} tok/s · primer token {m['first_ms']:.0f} ms")
         except Incompatible:
             raise
         except (ValueError, OSError, RuntimeError, KeyError, http.client.HTTPException) as exc:
             failed.append(dict(label=plan.label, reason=str(exc)))
             log("  Descartado · " + str(exc))
+            return None
+        return row
+
+    wanted = options["limit"]
+    for plan in plans:
+        if len(accepted) >= wanted:
+            break
+        attempt(plan)
+    # Short questions fit in the smallest batch, so a chat profile has nothing to gain.
+    if accepted and wanted > 1 and wanted_uses != ("chat",):
+        fastest = min(accepted, key=lambda r: score(r, "balanced", profile))
+        base = next(p for p in plans if p.record() == fastest["plan"])
+        for batch in BATCHES[1:]:
+            wide = widen(base, model, options["context"], batch)
+            if not wide or not fits(wide, host):
+                break
+            plans.append(wide)
+            if not attempt(wide):
+                break
     require(accepted, "Ninguna prueba válida. " + (failed[-1]["reason"] if failed else ""))
     require(fingerprint(host, model, options) == key, "Los pesos han cambiado durante la prueba")
     data = dict(
@@ -216,7 +258,7 @@ def calibrate(exe, host, model, options, log, refresh=False):
             ) == signatures(accepted[0]):
                 previous.setdefault("measured_at", old["measured_at"])
                 accepted.append(previous)
-    choice = best(data, plans, host)
+    choice = best(data, plans, host, metric, profile)
     require(choice, "Los perfiles medidos ya no tienen margen suficiente")
     save(store, data)
     return (*choice, data, False)

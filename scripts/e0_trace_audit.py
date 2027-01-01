@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 
 from e0_nccl_validation import REFERENCE_SHA
-from e0_trace_format import (COMPLETE, MANIFEST_DIGEST, SCHEMA, SMOKE, WORLD_SIZES,
+from e0_trace_format import (COMPLETE, MANIFEST_DIGEST, SMOKE, SUPPORTED_SCHEMAS, WORLD_SIZES,
                              kind_of, sha256, write_json)
 
 
@@ -54,7 +54,7 @@ def nodes(folder, problems):
     size = WORLD_SIZES[pe]
     fields = ("schema", "pe", "planlock_sha", "reference_sha", "manifest_sha256",
               "nnodes", "nproc_per_node", "steps", "cpu_smoke_test", "dispatch_check", "run_id")
-    require(type(first["schema"]) is int and first["schema"] == SCHEMA,
+    require(type(first["schema"]) is int and first["schema"] in SUPPORTED_SCHEMAS,
             "unsupported trace schema, repeat the run")
     require(first["reference_sha"] == REFERENCE_SHA and first["manifest_sha256"] == MANIFEST_DIGEST,
             "unexpected reference or manifest")
@@ -121,6 +121,34 @@ def validate_payload(event):
             "invalid call sites")
 
 
+def validate_context(event, axes):
+    """Schema 3 context. Reconciliation needs it, so its absence is an error."""
+    require(all(v is None or isinstance(v, str) for v in (event["module"], event["backward"])),
+            "invalid module context")
+    move, packed, edge = (event.get(k) for k in ("redistribution", "parameters", "edge"))
+    if move is not None:
+        require(move["mesh"] and len(move["mesh"]) == len(move["source"]) == len(move["target"])
+                and all(isinstance(p, str) and p for p in move["source"] + move["target"])
+                and all(type(n) is int and n >= 0 for n in move["shape"]), "invalid placements")
+    if packed is not None:
+        require(packed and all(isinstance(p["name"], str) and p["name"]
+                               and all(type(n) is int and n > 0 for n in p["shape"]) for p in packed),
+                "invalid parameter list")
+    if edge is not None:
+        require(edge["direction"] in ("activation", "cotangent") and edge["end"] == event["op"]
+                and type(edge["stage"]) is int and edge["stage"] >= 0, "invalid pipeline edge")
+    if event["phase"] != "forward_backward":
+        return
+    if event["op"] in ("all_gather", "reduce_scatter"):
+        if {"fsdp", "efsdp"} & set(axes):
+            require(packed, "FSDP buffer without its parameters")
+        elif "tp" in axes:
+            require(move, "TP redistribution without placements")
+    if ("pp" in axes and event["op"] in ("send", "recv")
+            and any("float" in dtype for dtype in event["dtypes"])):
+        require(edge, "pipeline tensor without its edge")
+
+
 def validate_groups(rank, groups, world_size, registry, owners, labels):
     require(isinstance(groups, dict) and groups, "missing registry")
     world = False
@@ -185,7 +213,7 @@ def inspect_trace(folder):
     counts, calls, unresolved, unlabeled = Counter(), defaultdict(list), 0, 0
     for rank, data in sorted(ranks.items()):
         context = f"rank {rank}"
-        expected = dict(schema=SCHEMA, world_size=size, steps=first["steps"],
+        expected = dict(schema=first["schema"], world_size=size, steps=first["steps"],
                         completed_steps=first["steps"], trainer_completed=True,
                         cpu_smoke_test=smoke, node_rank=rank // local, local_rank=rank % local,
                         run_id=first["run_id"], device=None if smoke else rank % local)
@@ -229,6 +257,8 @@ def inspect_trace(folder):
                 problems.add(f"{context} event {index} has foreign members")
             if event["group"] != ("+".join(axes) or "unlabeled"):
                 problems.add(f"{context} event {index} has incorrect labels")
+            if first["schema"] >= 3:
+                validate_context(event, axes)
             calls[name, rank].append(event)
             if phase == "forward_backward" and event["op"] != "barrier" and event["sites"]:
                 for axis in axes:

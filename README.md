@@ -257,7 +257,8 @@ Declared topology is not trusted on its own. A probe runs the real collectives o
 
 ## Status and validation
 
-The `planlock` package, CLI, and CI gate are not built. The E0 study
+The communication-plan checker and its CI gate are not built. The `planlock`
+package and command currently cover local inference only. The E0 study
 instrumentation is built and tested; its current boundary is:
 
 - The candidate manifest is bound to TorchTitan commit

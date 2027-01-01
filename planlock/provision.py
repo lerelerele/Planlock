@@ -7,13 +7,13 @@ import platform
 import shutil
 import subprocess
 import sys
-import tempfile
+import time
 import urllib.request
 import zipfile
 from pathlib import Path
 
 from .hardware import locate
-from .models import ALIAS, paths, require
+from .models import ALIAS, paths, require, workspace
 
 RELEASE = (
     "https://github.com/ggml-org/llama.cpp/releases/download/b13815/llama-b13815-bin-win-vulkan-x64.zip"
@@ -34,7 +34,6 @@ def setup():
     )
     home = paths()[0]
     target = home / "engine"
-    require(not target.exists(), "Ya existe un directorio de motor incompleto. Revisa PLANLOCK_HOME.")
     home.mkdir(parents=True, exist_ok=True)
     with urllib.request.urlopen(RELEASE, timeout=90) as response:
         payload = response.read(SIZE + 1)
@@ -42,8 +41,8 @@ def setup():
         len(payload) == SIZE and hashlib.sha256(payload).hexdigest() == EXPECTED,
         "La descarga del motor no coincide con la versión verificada",
     )
-    with tempfile.TemporaryDirectory(dir=home) as tmp, zipfile.ZipFile(io.BytesIO(payload)) as z:
-        staging = Path(tmp) / "engine"
+    with workspace(home) as tmp, zipfile.ZipFile(io.BytesIO(payload)) as z:
+        staging = tmp / "engine"
         staging.mkdir()
         for row in z.infolist():
             name = Path(row.filename).name
@@ -51,8 +50,17 @@ def setup():
                 with (staging / name).open("xb") as f:
                     f.write(z.read(row))
         require((staging / "llama-server.exe").is_file(), "Falta el ejecutable")
+        if target.exists():
+            # The program is missing from it. Keep the rest aside instead of deleting it.
+            target.rename(home / f"engine-incompleto-{int(time.time())}")
         staging.rename(target)
-    return locate()
+    try:
+        return locate()
+    except FileNotFoundError as exc:
+        raise RuntimeError(
+            f"El motor se ha instalado, pero llama-server.exe ha desaparecido de {target}. "
+            "Mira el historial de protección de tu antivirus."
+        ) from exc
 
 
 def pull(name):
