@@ -457,6 +457,42 @@ class Offline(unittest.TestCase):
                 p, planner.candidates(model, machine(devices=n, gpu=4000), 2048, [p.record()])
             )
 
+    def test_answers_are_shown_or_explained(self):
+        def item(finish=None, **delta):
+            return dict(choices=[dict(delta=delta, finish_reason=finish)])
+
+        def show(*items):
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                engine.speak(items)
+            return out.getvalue()
+
+        think, text = item(reasoning_content="a ver"), item(content="Hola")
+        self.assertEqual(show(text, item("stop")), "Hola\n")
+        self.assertEqual(show(think, think, text, item("stop")), "(pensando…)\nHola\n")
+        self.assertIn("Respuesta cortada", show(text, item("length")))
+        for items, reason in (
+            ((think, item("length")), "gastó todo el espacio pensando"),
+            ((item("stop"),), "sin escribir nada"),
+            ((text,), "antes de terminar"),
+        ):
+            with self.subTest(reason), self.assertRaisesRegex(engine.Unanswered, reason):
+                show(*items)
+
+    def test_a_failed_answer_does_not_close_the_chat(self):
+        asked = []
+
+        class Chat:
+            def chat(self, text):
+                asked.append(text)
+                if len(asked) == 1:
+                    raise engine.Unanswered("sin respuesta")
+
+        said = []
+        with patch("builtins.input", side_effect=["una", "dos", ""]):
+            cli.talk(Chat(), type("Args", (), dict(ask=None))(), said.append)
+        self.assertEqual(asked, ["una", "dos"])
+        self.assertIn("Planlock · sin respuesta", said)
+
     def test_interactive_confirmation_and_cancel(self):
         plan = planner.candidates(self.model, self.host, 2048)[0]
         row = self.sample(plan)

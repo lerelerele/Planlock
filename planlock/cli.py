@@ -11,7 +11,7 @@ import time
 
 from . import __version__, choice, compare, external
 from .compat import adapt
-from .engine import serve
+from .engine import Unanswered, serve
 from .hardware import locate, probe
 from .integrity import check_precision, precision, verify
 from .models import catalog, inspect, require, resolve
@@ -265,7 +265,10 @@ def talk(session, args, log):
             break
         if not message:
             break
-        session.chat(message)
+        try:
+            session.chat(message)
+        except Unanswered as exc:
+            log(f"Planlock · {exc}")
 
 
 def open_with(engine, path, args, log):

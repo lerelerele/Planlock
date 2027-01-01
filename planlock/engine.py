@@ -211,26 +211,51 @@ class Session:
         )
 
     def chat(self, question):
+        """Without a limit of its own, an answer can use the rest of the context."""
         body = dict(
             messages=[dict(role="user", content=question)],
             stream=True,
-            max_tokens=256,
             temperature=0,
             seed=19019,
             cache_prompt=False,
             reasoning_effort="low",
+            chat_template_kwargs=dict(enable_thinking=False),
         )
-        visible = finished = False
-        for item in self.stream("/v1/chat/completions", body):
-            for choice in item.get("choices", []):
-                text = choice.get("delta", {}).get("content")
-                if text:
-                    print(text, end="", flush=True)
-                    visible = True
-                if choice.get("finish_reason"):
-                    finished = True
-        print()
-        require(finished and visible, "Respuesta incompleta. Revisa la plantilla de chat y el contexto.")
+        speak(self.stream("/v1/chat/completions", body))
+
+
+class Unanswered(ValueError):
+    """One question failed, but the engine is still there for the next."""
+
+
+def speak(items):
+    """Print an answer as it arrives, and say so when it is missing or cut."""
+    thinking = visible = False
+    finish = None
+    for item in items:
+        for choice in item.get("choices") or []:
+            delta = choice.get("delta") or {}
+            text = delta.get("content")
+            if text:
+                if thinking and not visible:
+                    print()
+                print(text, end="", flush=True)
+                visible = True
+            elif not thinking and not visible and (delta.get("reasoning_content") or delta.get("reasoning")):
+                print("(pensando…)", end="", flush=True)
+                thinking = True
+            finish = choice.get("finish_reason") or finish
+    print()
+    advice = "Repite con un --context mayor que el actual (2048 si no lo indicaste)."
+    if visible and finish == "length":
+        print(f"[Respuesta cortada por falta de espacio. {advice}]")
+    if visible and finish:
+        return
+    if thinking and finish == "length":
+        raise Unanswered(f"El modelo gastó todo el espacio pensando y no llegó a responder. {advice}")
+    if finish:
+        raise Unanswered("El modelo terminó sin escribir nada. Prueba con otra pregunta.")
+    raise Unanswered("El motor cortó la respuesta antes de terminar.")
 
 
 @contextlib.contextmanager

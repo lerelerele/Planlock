@@ -11,6 +11,7 @@ import statistics
 import time
 from urllib.parse import urlsplit
 
+from .engine import speak
 from .hardware import graphics, memory
 from .integrity import precision, published, verify
 from .models import inspect, paths, require, resolve
@@ -147,20 +148,11 @@ class Endpoint:
 
     def chat(self, question):
         """Print one answer as it arrives."""
-        conn, r, _ = self.post(question, 1024)
-        visible = finished = False
+        conn, r, _ = self.post(question, 4096)
         try:
-            for item in events(r):
-                for choice in item.get("choices") or []:
-                    text = (choice.get("delta") or {}).get("content")
-                    if text:
-                        print(text, end="", flush=True)
-                        visible = True
-                    finished = finished or bool(choice.get("finish_reason"))
+            speak(events(r))
         finally:
             conn.close()
-        print()
-        require(finished and visible, "Respuesta incompleta. Revisa la plantilla de chat y el contexto.")
 
 
 def clean(text, limit):
