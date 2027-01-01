@@ -96,29 +96,46 @@ OpenAI con respuesta en directo. Dos motores no suelen caber a la vez en la GPU,
 |---|---|
 | `planlock qwen3:30b --measure llama.cpp` | Mide el motor de Planlock con su mejor reparto. |
 | `planlock MODELO --measure polystrata` | Arranca PolyStrata con ese mismo archivo, lo mide y lo detiene. |
-| `planlock --measure polystrata --served NOMBRE` | Igual, con un modelo ya instalado en PolyStrata. |
-| `planlock --measure strata=http://127.0.0.1:8080` | Mide un motor que ya has arrancado tú. |
+| `planlock MODELO --measure strata` | Igual con Strata, si ya tiene añadido ese archivo. |
+| `planlock ARCHIVO.basalt --measure basalt` | Igual con Basalt, que usa su propio formato. |
+| `planlock --measure polystrata --served NOMBRE` | Mide un modelo ya instalado en PolyStrata o Strata. |
+| `planlock --measure otro=http://127.0.0.1:8080` | Mide un motor que ya has arrancado tú. |
 | `planlock --compare` | Muestra juntas las mediciones de este equipo. |
 
 Cierra antes cualquier motor que hayas arrancado tú. Si el motor ofrece varios modelos, elige con `--served`. Si pide
 clave, ponla en la variable `PLANLOCK_API_KEY`. Con `--note "KV Q8"` guardas una condición junto a la medición.
-Solo se aceptan direcciones de este equipo. Planlock arranca y detiene llama.cpp y PolyStrata. Los demás motores
-los arrancas y cierras tú.
+Solo se aceptan direcciones de este equipo. Planlock arranca y detiene llama.cpp, PolyStrata, Strata y Basalt.
+Los demás motores los arrancas y cierras tú.
 
-### PolyStrata
+### PolyStrata, Strata y Basalt
 
-PolyStrata debe estar instalado. Planlock no lo descarga. Lo busca en su carpeta habitual y en el `PATH`, o en la
-ruta que pongas en `PLANLOCK_POLYSTRATA`, que también puede ser la carpeta de su código ya preparado.
+Deben estar instalados. Planlock no los descarga. Busca PolyStrata y Strata en su carpeta habitual y los tres en el
+`PATH`. También puedes indicar su programa o su carpeta en `PLANLOCK_POLYSTRATA`, `PLANLOCK_STRATA` o
+`PLANLOCK_BASALT`. De Strata hace falta la versión de terminal, que incluye la orden `strata`.
 
-Con un archivo tuyo, Planlock pide la memoria de la conversación en `fp16`, sin comprimir, igual que en llama.cpp. Solo
+Cada sesión usa un puerto libre local y una clave de un solo uso. Planlock cierra el motor al terminar, con Ctrl+C,
+ante un fallo, con poca RAM o con la GPU a 85 °C. Si Windows cierra Planlock a la fuerza, comprueba que el motor no siga
+abierto. Planlock no edita su configuración, aunque cada motor puede actualizar sus propios archivos al arrancar.
+
+| | PolyStrata | Strata | Basalt |
+|---|---|---|---|
+| Archivo | GGUF | GGUF añadido antes a Strata | `.basalt` |
+| Memoria de la conversación | `fp16` con un archivo tuyo | La que tengas configurada | `fp16` |
+| Mismos pesos que llama.cpp | Sí | Sí, con el mismo archivo | No se puede confirmar |
+| GPU | Según sus requisitos | Según sus requisitos | NVIDIA Blackwell (serie RTX 50) |
+
+**Strata.** Añade el archivo una sola vez con `strata launch --model-path ARCHIVO`. Planlock busca cuál de sus modelos
+usa ese mismo archivo y conserva sus opciones.
+
+**Basalt.** No abre GGUF. Hay que descargar un modelo ya convertido o convertirlo con sus herramientas. Como el formato
+es distinto, la tabla lo compara en velocidad sin afirmar que los pesos sean los mismos.
+
+**PolyStrata.** Con un archivo tuyo, Planlock pide la memoria de la conversación en `fp16`, sin comprimir, igual que en llama.cpp. Solo
 permite su ajuste automático sin pérdida y se detiene si PolyStrata cambia esa precisión. Con un modelo instalado en
 PolyStrata respeta las opciones que tenga y las muestra en la tabla. Si dos motores usan precisiones distintas, avisa.
 
-Cada sesión usa un puerto libre local y una clave de un solo uso. Planlock cierra PolyStrata al terminar, con Ctrl+C,
-ante un fallo, con poca RAM o con la GPU a 85 °C. Si Windows cierra Planlock a la fuerza, comprueba que PolyStrata no
-siga abierto. Los modelos de Ollama se le prestan mediante un enlace temporal, sin copiarlos. No se modifica la
-configuración de PolyStrata, que sí guarda en su caché una copia pequeña del vocabulario y puede buscar sus
-actualizaciones por su cuenta.
+Los modelos de Ollama se le prestan mediante un enlace temporal, sin copiarlos. PolyStrata guarda en su caché una copia
+pequeña del vocabulario y puede buscar sus actualizaciones por su cuenta.
 
 PolyStrata no abre todas las arquitecturas. Admite Qwen3.6, Qwen4 y Gemma 4, entre otras. No admite `gpt-oss` ni los
 Qwen3 MoE como `qwen3:30b`. Planlock lo comprueba antes de cargar nada.
@@ -139,9 +156,10 @@ miden la calidad del modelo.
 El motor de Planlock lee la entrada en lotes de 128 tokens para ahorrar memoria, lo que puede perjudicarle con
 textos largos. Para comparar otra configuración de llama.cpp, arranca tu propio `llama-server` y mídelo por su URL.
 
-El comparador se ha probado con llama.cpp en CPU. El arranque y el cierre de PolyStrata se han probado en Linux con su
-programa y su servidor reales, pero con un motor simulado. Eso comprueba el control y no la velocidad. Falta probarlo
-con su motor real en una GPU y en Windows. Strata y Basalt no se han probado.
+El comparador se ha probado con llama.cpp en CPU. El arranque y el cierre de PolyStrata, Strata y Basalt se han
+probado en Linux con sus servidores reales, pero con motores simulados. Eso comprueba el control y no la velocidad. En
+Basalt tampoco se han comprobado su programa compilado ni las opciones de contexto y precisión, que su simulador no
+acepta. Falta probar los tres con sus motores reales en una GPU y en Windows.
 
 ## Alcance de esta versión
 

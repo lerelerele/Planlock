@@ -308,6 +308,13 @@ def weights(name, reported, log):
     )
 
 
+def foreign(path, reported):
+    """A converted format. Its weights cannot be matched with those of a GGUF."""
+    if reported:
+        require(os.path.samefile(path, reported), "El motor ha cargado un archivo distinto del modelo indicado")
+    return dict(sha256=None, precision=None, file=clean(path.name, 120), source="formato propio")
+
+
 def label(path, name=None):
     """Ollama stores each model under its digest, which says nothing to a reader."""
     return (

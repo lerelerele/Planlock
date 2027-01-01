@@ -9,7 +9,7 @@ import subprocess
 import sys
 import time
 
-from . import __version__, compare, polystrata
+from . import __version__, compare, external
 from .compat import adapt
 from .engine import serve
 from .hardware import locate, probe
@@ -43,7 +43,7 @@ def parser():
     mode.add_argument(
         "--measure",
         metavar="MOTOR[=URL]",
-        help="Medir un motor ya arrancado en este equipo. Sin URL, Planlock arranca y detiene llama.cpp o polystrata",
+        help="Medir un motor ya arrancado en este equipo. Sin URL, Planlock arranca y detiene llama.cpp, polystrata, strata o basalt",
     )
     mode.add_argument("--compare", action="store_true", help="Comparar los motores medidos")
     p.add_argument("--served", metavar="ID", help="Modelo a medir si el motor ofrece varios")
@@ -223,6 +223,7 @@ def render(result):
 def measure(name, end, model, origin, args, log, settings=None):
     log(f"Midiendo {name} · {compare.clean(model, 120)}")
     result = compare.run(end, args.rounds or 3, log)
+    settings = {k: v for k, v in settings.items() if k != "file"} if settings else None
     row = compare.keep(name, model, origin, args.rounds or 3, args.note, result, settings)
     if args.json:
         print(json.dumps(row, ensure_ascii=False, allow_nan=False))
@@ -257,13 +258,15 @@ def main(argv=None):
         if not compare.NAME.fullmatch(engine):
             p.error("--measure requiere un nombre corto, como polystrata=http://127.0.0.1:8080")
         own = engine.lower().startswith(("llama.cpp", "planlock"))
-        managed = engine.lower() == "polystrata" and not url
+        managed = engine.lower() in external.NAMES and not url
         if not url and not own and not managed:
             p.error(f"Planlock no sabe arrancar {engine}. Arráncalo tú e indica su URL")
         if not url and own and not args.model:
             p.error("Indica un modelo para medir el motor de Planlock")
         if managed and args.served and args.model:
-            p.error("--served elige un modelo ya instalado en PolyStrata. No indiques otro modelo")
+            p.error("--served elige un modelo ya instalado en ese motor. No indiques otro modelo")
+        if managed and engine.lower() == "basalt" and (not args.model or args.sha256 or args.pull):
+            p.error("Basalt necesita la ruta de un archivo .basalt, sin --pull ni --sha256")
         if url and args.pull:
             p.error("--pull no se usa al medir un motor externo")
     if (args.served or args.note) and not args.measure or args.served and not (url or managed):
@@ -291,11 +294,18 @@ def main(argv=None):
             origin = compare.weights(args.model, end.weights_path(), log)
             return measure(engine, end, served, origin, args, log)
         if managed and not args.model:
-            name = polystrata.choose(polystrata.locate(), args.served)
-            with polystrata.serve(name, log) as (end, settings):
+            name = external.choose(engine.lower(), args.served)
+            with external.serve(engine.lower(), name, log) as (end, settings):
                 served = end.choose()
-                origin = compare.weights(None, end.weights_path(), log)
+                origin = compare.weights(None, settings.get("file") or end.weights_path(), log)
                 return measure(engine, end, served, origin, args, log, settings)
+        if managed and engine.lower() == "basalt":
+            file = external.pack(args.model)
+            context = max(args.context, compare.CONTEXT)
+            with external.serve("basalt", file, log, context) as (end, settings):
+                end.choose()
+                origin = compare.foreign(file, end.weights_path())
+                return measure(engine, end, file.name, origin, args, log, settings)
         if args.list or not args.model:
             inventory(args.json)
             return 0
@@ -318,12 +328,14 @@ def main(argv=None):
         if managed:
             verify(model, log, expected=args.sha256)
             context = max(args.context, compare.CONTEXT)
+            if engine.lower() == "strata":
+                path, context = external.strata_model(path), None
             with (
-                polystrata.named(path, args.model) as file,
-                polystrata.serve(file, log, context) as (end, settings),
+                external.named(path, args.model) as target,
+                external.serve(engine.lower(), target, log, context) as (end, settings),
             ):
                 end.choose()
-                origin = compare.weights(args.model, end.weights_path(), log)
+                origin = compare.weights(args.model, settings.get("file") or end.weights_path(), log)
                 return measure(engine, end, args.model, origin, args, log, settings)
         try:
             exe = locate()
