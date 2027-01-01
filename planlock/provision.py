@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -34,7 +35,6 @@ def setup():
     )
     home = paths()[0]
     target = home / "engine"
-    require(not target.exists(), "Ya existe un directorio de motor incompleto. Revisa PLANLOCK_HOME.")
     home.mkdir(parents=True, exist_ok=True)
     with urllib.request.urlopen(RELEASE, timeout=90) as response:
         payload = response.read(SIZE + 1)
@@ -51,8 +51,17 @@ def setup():
                 with (staging / name).open("xb") as f:
                     f.write(z.read(row))
         require((staging / "llama-server.exe").is_file(), "Falta el ejecutable")
+        if target.exists():
+            # The program is missing from it. Keep the rest aside instead of deleting it.
+            target.rename(home / f"engine-incompleto-{int(time.time())}")
         staging.rename(target)
-    return locate()
+    try:
+        return locate()
+    except FileNotFoundError as exc:
+        raise RuntimeError(
+            f"El motor se ha instalado, pero llama-server.exe ha desaparecido de {target}. "
+            "Mira el historial de protección de tu antivirus."
+        ) from exc
 
 
 def pull(name):

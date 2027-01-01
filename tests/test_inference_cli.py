@@ -8,11 +8,13 @@ import os
 import struct
 import tempfile
 import unittest
+import zipfile
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
-from planlock import cli, engine, hardware, integrity, models, planner, tuning, workloads
+from planlock import cli, engine, hardware, integrity, models, planner, provision, tuning, workloads
 from planlock.compat import adapt
 
 
@@ -157,6 +159,39 @@ class Offline(unittest.TestCase):
         layer["digest"] = "../../unexpected"
         tag.write_text(json.dumps(dict(layers=[layer])))
         self.assertNotIn("example:test", models.catalog())
+
+    def test_setup_repairs_an_incomplete_engine(self):
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as z:
+            z.writestr("llama-server.exe", b"new")
+        raw = buffer.getvalue()
+        target = self.root / "engine"
+        target.mkdir()
+        (target / "old.dll").write_bytes(b"old")
+        found = target / "llama-server.exe"
+
+        def locate():
+            if not found.is_file():
+                raise FileNotFoundError
+            return found
+
+        with (
+            patch.object(provision, "paths", return_value=(self.root, self.root)),
+            patch.object(provision, "locate", locate),
+            patch.object(provision.platform, "machine", return_value="AMD64"),
+            patch.object(provision, "os", SimpleNamespace(name="nt", environ={})),
+            patch.object(provision, "SIZE", len(raw)),
+            patch.object(provision, "EXPECTED", hashlib.sha256(raw).hexdigest()),
+            patch.object(provision.urllib.request, "urlopen", side_effect=lambda *a, **k: io.BytesIO(raw)),
+        ):
+            self.assertEqual(provision.setup(), found)
+            (aside,) = self.root.glob("engine-incompleto-*")
+            self.assertEqual((aside / "old.dll").read_bytes(), b"old")
+            with patch.object(provision, "locate", side_effect=FileNotFoundError):
+                with self.assertRaisesRegex(RuntimeError, "antivirus"), patch.object(
+                    provision.time, "time", return_value=1
+                ):
+                    provision.setup()
 
     def test_sparse_and_dense(self):
         M = models.MIB
