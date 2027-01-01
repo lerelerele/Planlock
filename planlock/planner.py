@@ -107,7 +107,7 @@ def candidates(model, host, context, prior=()):
             continue
         selected = []
         # For b13815 the output, if present, counts as the first offloaded layer.
-        offloaded = model.output
+        offloaded = model.output + model.tied
         for ngl in range(1, count + 2):
             if ngl > 1:
                 offloaded += model.layers[-(ngl - 1)]
@@ -115,8 +115,9 @@ def candidates(model, host, context, prior=()):
             if device_mib == 0:
                 continue
             need = tuple(math.ceil(device_mib * a / sum(available)) + GPU_MARGIN for a in available)
-            ram = full + kv + RAM_MARGIN + 768 - (0 if host.shared else device_mib)
-            commit = full + kv + 2048 if os.name == "nt" else ram
+            tied = math.ceil(model.tied / MIB)
+            ram = full + tied + kv + RAM_MARGIN + 768 - (0 if host.shared else device_mib)
+            commit = full + tied + kv + 2048 if os.name == "nt" else ram
             p = Plan(ngl, names, weights, 0, 0, ram, need, commit)
             if fits(p, host):
                 selected.append(p)
@@ -145,7 +146,7 @@ def candidates(model, host, context, prior=()):
             and cache_ops <= host.options
             and not host.shared
         ):
-            static = math.ceil((model.weights - model.expert_bytes) / MIB) + kv
+            static = math.ceil((model.weights + model.tied - model.expert_bytes) / MIB) + kv
             max_cache = min(autocap(model), (group[0].free - static - GPU_MARGIN) // 1024 * 1024)
 
             def cache(gpu, ram, max_cache=max_cache, names=names, static=static):

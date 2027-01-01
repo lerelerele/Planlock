@@ -135,12 +135,14 @@ class Model:
     table: int = 0
     kv_heads: tuple = ()
     types: tuple = ()  # (tensor type code, bytes)
+    tied: int = 0  # Word table that the engine copies to the GPU when there is no separate output.
 
     @property
     def weights(self):
         return self.size - self.head
 
 
+PER_LAYER = (".attention.head_count_kv", ".attention.sliding_window_pattern")
 # GGUF v2/v3 scalar codes. Strings and arrays are length-prefixed.
 _SCALAR = {0: "B", 1: "b", 2: "H", 3: "h", 4: "I", 5: "i", 6: "f", 7: "?", 10: "Q", 11: "q", 12: "d"}
 
@@ -169,6 +171,7 @@ def inspect(path):
         meta = {}
         rope_offset = 0
         kv_heads = ()
+        rows = {}
         for _ in range(fields):
             key, t = string(), number("I")
             if t in _SCALAR:
@@ -189,6 +192,8 @@ def inspect(path):
                     values = tuple(number("I") for _ in range(n))
                     meta[key] = max(values)
                     kv_heads = (pos - 16, values)
+                elif typ in (4, 5, 7) and n <= 8192 and key.endswith(PER_LAYER):
+                    rows[key] = [number(_SCALAR[typ]) for _ in range(n)]
                 elif typ == 8:
                     require(n <= 4_000_000, "Tabla GGUF excesiva")
                     for _ in range(n):
@@ -233,7 +238,8 @@ def inspect(path):
     )
     layers = [0] * blocks
     types = {}
-    output = experts = 0
+    output = experts = words = 0
+    separate = "output.weight" in kinds
     for (offset, name), (end, _) in zip(offsets, offsets[1:] + [(size - start, "")], strict=True):
         require(offset % align == 0 and offset < end, "Tensores GGUF truncados o solapados")
         types[kinds[name]] = types.get(kinds[name], 0) + end - offset
@@ -244,6 +250,8 @@ def inspect(path):
             layers[idx] += end - offset
         if "_exps." in name:
             experts += end - offset
+        if name == "token_embd.weight" and not separate:
+            words = end - offset
         if name.startswith(("output.", "output_norm.")):
             output += end - offset
     require(all(layers), "Hay bloques GGUF sin tensores")
@@ -251,7 +259,16 @@ def inspect(path):
     dim = prop("embedding_length") // max(1, heads)
     width = prop("attention.key_length", dim) + prop("attention.value_length", dim)
     # Approximation for a full, unquantized KV cache. Runtime memory is also monitored.
-    kv = 2 * prop("attention.head_count_kv", heads) * width * blocks
+    # Some families give these values layer by layer, and use narrower heads in the sliding layers.
+    # Those keep less than the whole context, so this is still an upper bound.
+    per_layer = rows.get(arch + ".attention.head_count_kv", ())
+    if len(per_layer) != blocks or min(per_layer) < 0:
+        per_layer = [prop("attention.head_count_kv", heads)] * blocks
+    sliding = rows.get(arch + ".attention.sliding_window_pattern", ())
+    if len(sliding) != blocks:
+        sliding = [False] * blocks
+    narrow = prop("attention.key_length_swa") + prop("attention.value_length_swa") or width
+    kv = 2 * sum(n * (narrow if s else width) for n, s in zip(per_layer, sliding, strict=True))
     pad = rope_offset if arch == "qwen35" and prop("rope.dimension_count") == 64 else 0
     return Model(
         path,
@@ -272,6 +289,7 @@ def inspect(path):
         table,
         kv_heads,
         tuple(sorted(types.items())),
+        words,
     )
 
 

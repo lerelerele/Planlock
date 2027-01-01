@@ -21,7 +21,7 @@ from planlock import cli, engine, hardware, integrity, models, planner, provisio
 from planlock.compat import adapt
 
 
-def tiny(path, *, arch="toy", blocks=3, sections=None, split=1, kind=0):
+def tiny(path, *, arch="toy", blocks=3, sections=None, split=1, kind=0, extra=(), names=None):
     def string(s):
         return struct.pack("<Q", len(s)) + s.encode()
 
@@ -36,6 +36,13 @@ def tiny(path, *, arch="toy", blocks=3, sections=None, split=1, kind=0):
         "split.count": split,
     }.items():
         fields.append(entry(key, 4, struct.pack("<I", v)))
+    for key, v in dict(extra).items():
+        if isinstance(v, list):
+            typ, code = (7, "?") if isinstance(v[0], bool) else (5, "i")
+            fields.append(entry(key, 9, struct.pack(f"<IQ{len(v)}{code}", typ, len(v), *v)))
+        else:
+            fields.append(entry(key, 4, struct.pack("<I", v)))
+    names = names or [f"blk.{i}.w" for i in range(blocks)]
     if sections:
         fields.append(
             entry(
@@ -44,9 +51,9 @@ def tiny(path, *, arch="toy", blocks=3, sections=None, split=1, kind=0):
                 struct.pack("<IQ", 5, len(sections)) + b"".join(struct.pack("<i", v) for v in sections),
             )
         )
-    index = b"".join(string(f"blk.{i}.w") + struct.pack("<IQIQ", 1, 8, kind, 32 * i) for i in range(blocks))
-    header = struct.pack("<4sIQQ", b"GGUF", 3, blocks, len(fields)) + b"".join(fields) + index
-    path.write_bytes(header + bytes(-len(header) % 32) + b"w" * (32 * blocks))
+    index = b"".join(string(n) + struct.pack("<IQIQ", 1, 8, kind, 32 * i) for i, n in enumerate(names))
+    header = struct.pack("<4sIQQ", b"GGUF", 3, len(names), len(fields)) + b"".join(fields) + index
+    path.write_bytes(header + bytes(-len(header) % 32) + b"w" * (32 * len(names)))
     return path
 
 
@@ -162,6 +169,35 @@ class Offline(unittest.TestCase):
         layer["digest"] = "../../unexpected"
         tag.write_text(json.dumps(dict(layers=[layer])))
         self.assertNotIn("example:test", models.catalog())
+
+    def test_per_layer_memory_and_shared_word_table(self):
+        # The layout of Gemma 4 12B: eight narrow heads in the sliding layers and one wide in the rest.
+        arch, blocks = "gemma4", 48
+        sliding = [i % 6 != 5 for i in range(blocks)]
+        extra = {
+            "attention.head_count": 16,
+            "attention.head_count_kv": [8 if s else 1 for s in sliding],
+            "attention.sliding_window_pattern": sliding,
+            "attention.key_length": 512,
+            "attention.value_length": 512,
+            "attention.key_length_swa": 256,
+            "attention.value_length_swa": 256,
+        }
+        names = ["token_embd.weight"] + [f"blk.{i}.w" for i in range(blocks)]
+        options = dict(arch=arch, blocks=blocks, extra={f"{arch}.{k}": v for k, v in extra.items()})
+        model = models.inspect(tiny(self.root / "g.gguf", names=names, **options))
+        self.assertEqual(model.kv, 2 * (40 * 8 * 512 + 8 * 1 * 1024))
+        self.assertEqual(model.tied, 32)
+        model = models.inspect(tiny(self.root / "o.gguf", names=[*names, "output.weight"], **options))
+        self.assertEqual((model.tied, model.output), (0, 32))
+        # The real sizes, on a card with 14.85 GiB free: everything fits.
+        real = replace(
+            model, layers=(130 * models.MIB,) * blocks, size=7040 * models.MIB, output=0, tied=787 * models.MIB
+        )
+        plans = planner.candidates(replace(real, max_context=262144), machine(ram=22600, gpu=15206), 8192)
+        self.assertEqual(plans[0].layers, 49)
+        smaller = planner.candidates(replace(real, max_context=262144, tied=0), machine(ram=22600, gpu=15206), 8192)
+        self.assertEqual(plans[0].gpu_need[0] - smaller[0].gpu_need[0], 787)
 
     @unittest.skipUnless(os.name == "nt", "Windows permissions")
     def test_workspace_files_are_not_private(self):
