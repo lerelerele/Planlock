@@ -18,6 +18,9 @@ Para seleccionar otro ejecutable, define `PLANLOCK_SERVER` con la ruta de `llama
 Si aún no sabes qué modelo elegir, el [asesor opcional llmfit](ADVISOR.md) añade
 `planlock recommend`, `planlock compare`, `planlock upgrade`, `planlock doctor` y
 `planlock cluster`. Los resultados son estimaciones o mediciones externas a Planlock.
+En una calibración nueva puede orientar los candidatos para los archivos piloto reconocidos
+o para un GGUF vinculado explícitamente mediante `--advisor-model proveedor/modelo`.
+El benchmark real sigue decidiendo. `--no-advisor --refresh` permite recalibrar sin consultar llmfit.
 
 Se admiten rutas a un GGUF de texto de un solo archivo y etiquetas locales exactas.
 Planlock consulta los modelos de Ollama y la carpeta `PLANLOCK_MODELS`.

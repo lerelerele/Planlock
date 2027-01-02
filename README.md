@@ -24,8 +24,9 @@ With the model available locally, this one command shows the selected placement,
 ## Planlock Inference
 
 The optional [llmfit advisor](ADVISOR.md) adds hardware diagnostics, model recommendations,
-catalog comparisons, hardware simulations and read-only cluster planning. Its predictions
-remain separate from Planlock's measured placement profiles.
+catalog comparisons, hardware simulations and read-only cluster planning. It can guide
+the placement candidates for recognized local GGUF artifacts, while Planlock selects only
+from measured, feasible configurations. External predictions remain separate from benchmarks.
 
 ```console
 planlock doctor

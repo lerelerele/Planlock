@@ -4,6 +4,7 @@ import argparse
 import http.client
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -20,8 +21,9 @@ from .tuning import calibrate, enough, fingerprint, reserve
 
 def parser():
     p = argparse.ArgumentParser(
-        prog="planlock", description="Busca, mide y ejecuta un modelo GGUF de texto local.",
-        epilog="Asesor opcional llmfit: recommend, compare, upgrade, doctor, cluster (cada uno tiene --help)."
+        prog="planlock",
+        description="Busca, mide y ejecuta un modelo GGUF de texto local.",
+        epilog="Asesor opcional llmfit: recommend, compare, upgrade, doctor, cluster (cada uno tiene --help).",
     )
     p.add_argument(
         "model", nargs="?", metavar="MODELO", help="Nombre local, etiqueta de Ollama o ruta GGUF"
@@ -29,9 +31,13 @@ def parser():
     mode = p.add_mutually_exclusive_group()
     mode.add_argument("--list", action="store_true", help="Enumerar modelos locales sin cargarlos")
     mode.add_argument(
-        "--setup", action="store_true", help="Instalar el motor verificado para Windows x64 si falta"
+        "--setup",
+        action="store_true",
+        help="Instalar el motor verificado para Windows x64 si falta",
     )
-    mode.add_argument("--plan", action="store_true", help="Solo estimar repartos, sin cargar los pesos")
+    mode.add_argument(
+        "--plan", action="store_true", help="Solo estimar repartos, sin cargar los pesos"
+    )
     mode.add_argument("--bench", action="store_true", help="Mostrar el benchmark y salir")
     mode.add_argument("--ask", metavar="TEXTO", help="Ejecutar una consulta y salir")
     mode.add_argument("--run", action="store_true", help="Abrir el chat sin pedir confirmación")
@@ -55,7 +61,11 @@ def parser():
         "--tokens", type=int, default=16, choices=(8, 16, 24, 32, 64), help="Tokens por prueba"
     )
     p.add_argument(
-        "--limit", type=int, default=2, choices=range(1, 7), help="Máximo de repartos válidos a medir"
+        "--limit",
+        type=int,
+        default=2,
+        choices=range(1, 7),
+        help="Máximo de repartos válidos a medir",
     )
     p.add_argument(
         "--metric",
@@ -64,6 +74,13 @@ def parser():
         help="Menor tiempo total con el modelo cargado o mayor velocidad de generación",
     )
     p.add_argument("--json", action="store_true", help="Salida para automatización, sin chat")
+    guidance = p.add_mutually_exclusive_group()
+    guidance.add_argument(
+        "--no-advisor", action="store_true", help="No consultar llmfit para nuevos repartos"
+    )
+    guidance.add_argument(
+        "--advisor-model", metavar="ID", help="Vincular el GGUF local a un ID exacto de llmfit"
+    )
     p.add_argument("--version", action="version", version=__version__)
     return p
 
@@ -134,7 +151,9 @@ def render(result):
         " · ".join(f"{d} {v / 1024:.2f} GiB" for d, v in obs["weights_mib"].items()),
     )
     if "CPU_Mapped" in obs["weights_mib"]:
-        print("CPU_Mapped indica el tamaño del archivo mapeado. La RAM ocupada puede ser mucho menor.")
+        print(
+            "CPU_Mapped indica el tamaño del archivo mapeado. La RAM ocupada puede ser mucho menor."
+        )
     if obs.get("direct_io"):
         print(
             f"Caché de expertos · GPU {obs['gpu_cache_mib'] / 1024:.2f} GiB · RAM "
@@ -158,6 +177,10 @@ def main(argv=None):
         p.error("--pull requiere un modelo y no se admite en la vista previa")
     if args.ask is not None and not args.ask.strip():
         p.error("Escribe una pregunta")
+    if args.advisor_model and not re.fullmatch(
+        r"[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*", args.advisor_model
+    ):
+        p.error("--advisor-model requiere un ID exacto proveedor/modelo")
     interactive = sys.stdin.isatty() and not args.json
 
     def log(msg):
@@ -196,23 +219,41 @@ def main(argv=None):
             exe = setup()
         host = probe(exe)
         overview = describe(host, model)
-        log(f"{args.model} · {model.arch} · {model.size / 2**30:.2f} GiB · {len(model.layers)} bloques")
+        log(
+            f"{args.model} · {model.arch} · {model.size / 2**30:.2f} GiB · {len(model.layers)} bloques"
+        )
         if model.experts:
             log(f"{model.experts} expertos por capa MoE · {model.active} activos")
         log(f"RAM libre {host.ram.free / 1024:.2f} GiB · CPU {host.cores} hilos")
         for dev in host.devices:
             log(f"{dev.name} · {dev.description} · {dev.free / 1024:.2f} GiB libres")
+
+        def advise():
+            return advisor.placement_advice(
+                model, args.context, args.advisor_model, not args.no_advisor
+            )
+
         if args.plan:
-            plans = candidates(model, host, args.context)
-            overview["needs_header_copy"] = bool(model.rope_offset and "build 13815," in host.version)
+            advice = advise()
+            hint = advice.get("run_mode") if advice["status"] == "guided" else None
+            plans = candidates(model, host, args.context, hint=hint)
+            overview["needs_header_copy"] = bool(
+                model.rope_offset and "build 13815," in host.version
+            )
             if args.json:
                 print(
                     json.dumps(
-                        dict(system=overview, candidates=[p.record() for p in plans]), ensure_ascii=False
+                        dict(
+                            system=overview,
+                            candidates=[p.record() for p in plans],
+                            placement_advice=advice,
+                        ),
+                        ensure_ascii=False,
                     )
                 )
             else:
                 log("Estimaciones con margen, pendientes de medición")
+                log(f"Asesor de reparto: {advice['status']}" + (f" ({hint})" if hint else ""))
                 if overview["needs_header_copy"]:
                     log(
                         f"El motor necesitará una copia local de {model.size / 2**30:.2f} GiB para la cabecera."
@@ -232,7 +273,9 @@ def main(argv=None):
             tokens=args.tokens,
             limit=args.limit,
         )
-        plan, row, data, cached = calibrate(exe, host, model, options, log, args.refresh)
+        plan, row, data, cached = calibrate(
+            exe, host, model, options, log, args.refresh, advice_factory=advise
+        )
         result = dict(
             data,
             system=overview,
@@ -246,7 +289,9 @@ def main(argv=None):
             print(json.dumps(result, ensure_ascii=False, allow_nan=False))
             return 0
         render(result)
-        if args.bench or not (args.ask or args.run or (interactive and confirm("¿Ejecutar el modelo?"))):
+        if args.bench or not (
+            args.ask or args.run or (interactive and confirm("¿Ejecutar el modelo?"))
+        ):
             return 0
         # The user can wait arbitrarily long at the prompt.
         current = probe(exe)

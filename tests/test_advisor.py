@@ -5,6 +5,8 @@ import io
 import json
 import subprocess
 import unittest
+from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from planlock import advisor, cli
@@ -18,6 +20,62 @@ MODEL = {
 
 
 class AdvisorTests(unittest.TestCase):
+    def test_placement_matches_context_quant_and_exact_model(self):
+        model = SimpleNamespace(path=Path("local.gguf"), file_type=38, arch="gpt-oss", experts=32)
+        row = dict(
+            MODEL,
+            best_quant="MXFP4",
+            runtime="llamacpp",
+            format="gguf",
+            effective_context_length=2048,
+            runnable=True,
+            run_mode="gpu",
+            verify_command="do not execute",
+        )
+        for changes, status in (
+            ({}, "guided"),
+            ({"best_quant": "Q4_K_M"}, "quant_mismatch"),
+            ({"effective_context_length": 4096}, "incompatible_estimate"),
+            ({"runnable": False}, "not_runnable_in_llmfit"),
+            ({"name": "unrelated"}, "no_exact_match"),
+            ({"run_mode": []}, "unknown_mode"),
+            ({"runtime": "vllm"}, "incompatible_estimate"),
+        ):
+            with (
+                patch.object(advisor, "executable", return_value="llmfit"),
+                patch.object(
+                    advisor,
+                    "call",
+                    side_effect=[
+                        "llmfit 1.1.28",
+                        json.dumps({"system": {}, "models": [dict(row, **changes)]}),
+                    ],
+                ) as call,
+            ):
+                advice = advisor.placement_advice(model, 2048, MODEL["name"])
+                self.assertEqual(advice["status"], status)
+                self.assertEqual(call.call_count, 2)
+                self.assertNotIn("verify_command", advice)
+
+    def test_placement_is_optional_and_bounded(self):
+        model = SimpleNamespace(path=Path("local.gguf"), file_type=38, arch="gpt-oss", experts=32)
+        with patch.object(advisor, "executable", side_effect=FileNotFoundError) as exe:
+            self.assertEqual(advisor.placement_advice(model, 2048)["status"], "not_mapped")
+            self.assertEqual(
+                advisor.placement_advice(model, 2048, MODEL["name"], False)["status"], "disabled"
+            )
+            exe.assert_not_called()
+            self.assertEqual(
+                advisor.placement_advice(model, 2048, MODEL["name"])["status"], "unavailable"
+            )
+        with (
+            patch.object(advisor, "executable", return_value="llmfit"),
+            patch.object(advisor, "call", side_effect=subprocess.TimeoutExpired("llmfit", 5)),
+        ):
+            self.assertEqual(
+                advisor.placement_advice(model, 2048, MODEL["name"])["status"], "unavailable"
+            )
+
     def test_unrunnable_estimate_is_not_presented_as_speed(self):
         stream = io.StringIO()
         with contextlib.redirect_stdout(stream):
@@ -37,7 +95,9 @@ class AdvisorTests(unittest.TestCase):
         answer = {"system": {"gpus": []}, "models": [dict(MODEL)]}
         with (
             patch.object(advisor, "executable", return_value="llmfit"),
-            patch.object(advisor, "call", side_effect=["llmfit 1.1.28", json.dumps(answer)]) as call,
+            patch.object(
+                advisor, "call", side_effect=["llmfit 1.1.28", json.dumps(answer)]
+            ) as call,
             patch.object(advisor, "catalog", return_value={"gpt-oss:20b": "local"}),
             patch.object(cli, "reserve", side_effect=AssertionError("must not reserve")),
         ):
@@ -66,7 +126,9 @@ class AdvisorTests(unittest.TestCase):
         answer = {"system": {}, "models": []}
         with (
             patch.object(advisor, "executable", return_value="llmfit"),
-            patch.object(advisor, "call", side_effect=["llmfit 1.1.28", json.dumps(answer)]) as call,
+            patch.object(
+                advisor, "call", side_effect=["llmfit 1.1.28", json.dumps(answer)]
+            ) as call,
             patch.object(advisor, "catalog", return_value={}),
         ):
             status, _ = self.invoke(["compare", "A/model", "B/model", "--json"])
@@ -100,7 +162,9 @@ class AdvisorTests(unittest.TestCase):
     def test_bad_json_shape_is_rejected(self):
         with (
             patch.object(advisor, "executable", return_value="llmfit"),
-            patch.object(advisor, "call", side_effect=["llmfit 1.1.28", '{"system":{},"models":{}}']),
+            patch.object(
+                advisor, "call", side_effect=["llmfit 1.1.28", '{"system":{},"models":{}}']
+            ),
         ):
             status, data = self.invoke(["recommend", "--json"])
         self.assertEqual(status, 1)

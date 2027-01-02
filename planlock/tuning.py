@@ -55,7 +55,9 @@ def digest(value):
 
 def save(file, value):
     file.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(dir=file.parent, delete=False, mode="w", encoding="utf-8") as f:
+    with tempfile.NamedTemporaryFile(
+        dir=file.parent, delete=False, mode="w", encoding="utf-8"
+    ) as f:
         name = Path(f.name)
         try:
             json.dump(
@@ -88,11 +90,14 @@ def valid(row, options):
     return (
         isinstance(row["plan"], dict)
         and isinstance(row["placement"], dict)
-        and all(type(row["cost_mib"][k]) is int and row["cost_mib"][k] >= 0 for k in ("ram", "commit"))
+        and all(
+            type(row["cost_mib"][k]) is int and row["cost_mib"][k] >= 0 for k in ("ram", "commit")
+        )
         and len(row["rows"]) == options["rounds"]
         and all(isinstance(s, str) and len(s) == 64 for s in signatures(row))
         and all(
-            0 < row["median"][k] < math.inf for k in ("decode_tps", "prompt_tps", "wall_ms", "first_ms")
+            0 < row["median"][k] < math.inf
+            for k in ("decode_tps", "prompt_tps", "wall_ms", "first_ms")
         )
     )
 
@@ -165,7 +170,7 @@ def measure_plan(exe, host, model, plan, options):
     return dict(plan=plan.record(), cost_mib=cost, **metrics)
 
 
-def calibrate(exe, host, model, options, log, refresh=False):
+def calibrate(exe, host, model, options, log, refresh=False, *, advice_factory=None):
     key = fingerprint(host, model, options)
     store = paths()[0] / "profiles" / (key + ".json")
     old = load(store, key, options)
@@ -174,9 +179,13 @@ def calibrate(exe, host, model, options, log, refresh=False):
         choice = best(old, candidates(model, host, options["context"], previous), host)
         if choice:
             return (*choice, old, True)
-    plans = candidates(model, host, options["context"])
+    advice = advice_factory() if advice_factory else {"status": "disabled"}
+    hint = advice.get("run_mode") if advice.get("status") == "guided" else None
+    log(f"Asesor de reparto: {advice['status']}" + (f" ({hint})" if hint else ""))
+    plans = candidates(model, host, options["context"], hint=hint)
     require(
-        plans, "Sin margen de memoria para un reparto seguro. Libera RAM o VRAM o reduce el contexto."
+        plans,
+        "Sin margen de memoria para un reparto seguro. Libera RAM o VRAM o reduce el contexto.",
     )
     accepted, failed = [], []
     wanted = options["limit"]
@@ -206,7 +215,12 @@ def calibrate(exe, host, model, options, log, refresh=False):
     require(accepted, "Ninguna prueba válida. " + (failed[-1]["reason"] if failed else ""))
     require(fingerprint(host, model, options) == key, "Los pesos han cambiado durante la prueba")
     data = dict(
-        key=key, protocol=options, measured_at=int(time.time()), results=accepted, discarded=failed
+        key=key,
+        protocol=options,
+        measured_at=int(time.time()),
+        results=accepted,
+        discarded=failed,
+        placement_advice=advice,
     )
     # A busy desktop must not erase a good configuration measured with more headroom.
     if old and not refresh:

@@ -35,10 +35,13 @@ def tiny(path, *, arch="toy", blocks=3, sections=None, split=1):
             entry(
                 arch + ".rope.dimension_sections",
                 9,
-                struct.pack("<IQ", 5, len(sections)) + b"".join(struct.pack("<i", v) for v in sections),
+                struct.pack("<IQ", 5, len(sections))
+                + b"".join(struct.pack("<i", v) for v in sections),
             )
         )
-    index = b"".join(string(f"blk.{i}.w") + struct.pack("<IQIQ", 1, 8, 0, 32 * i) for i in range(blocks))
+    index = b"".join(
+        string(f"blk.{i}.w") + struct.pack("<IQIQ", 1, 8, 0, 32 * i) for i in range(blocks)
+    )
     header = struct.pack("<4sIQQ", b"GGUF", 3, blocks, len(fields)) + b"".join(fields) + index
     path.write_bytes(header + bytes(-len(header) % 32) + b"w" * (32 * blocks))
     return path
@@ -186,8 +189,75 @@ class Offline(unittest.TestCase):
         with self.assertRaises(ValueError):
             planner.candidates(self.model, self.host, 8192)
 
+    def test_guided_candidates_keep_native_and_rebuild_from_saved(self):
+        M = models.MIB
+        dense = replace(self.model, size=12000 * M + self.model.head, layers=(600 * M,) * 20)
+        host = machine(2, ram=21000, gpu=10000)
+        native = planner.candidates(dense, host, 2048)
+        for hint in ("gpu", "cpu_only", "cpu_offload", "tensor_parallel", "moe_offload"):
+            guided = planner.candidates(dense, host, 2048, hint=hint)
+            self.assertTrue(set(native) <= set(guided))
+            self.assertTrue(all(planner.fits(p, host) for p in guided))
+            self.assertTrue(
+                set(guided)
+                <= set(planner.candidates(dense, host, 2048, [p.record() for p in guided]))
+            )
+        cpu = planner.candidates(dense, host, 2048, hint="cpu_only")
+        self.assertFalse(cpu[0].devices)
+        offload = planner.candidates(dense, host, 2048, hint="cpu_offload")
+        self.assertLess(offload[1].layers, offload[0].layers)
+
+    def test_guidance_does_not_override_real_measurement_or_cache(self):
+        def fake(exe, host, m, p, opts):
+            return self.sample(p, score=10 if not p.devices else 1)
+
+        with (
+            patch.object(tuning, "measure_plan", side_effect=fake) as trials,
+            patch.object(tuning, "memory", return_value=self.host.ram),
+            patch.object(tuning, "candidates", wraps=planner.candidates),
+        ):
+
+            def advice():
+                return dict(status="guided", run_mode="cpu_only")
+
+            plan, _, data, used = tuning.calibrate(
+                None, self.host, self.model, self.opts, lambda s: None, advice_factory=advice
+            )
+            self.assertFalse(used)
+            self.assertFalse(data["results"][0]["plan"]["devices"])
+            self.assertTrue(plan.devices)
+            self.assertEqual(data["placement_advice"]["status"], "guided")
+
+            def no_advice():
+                raise AssertionError("cached result must not query llmfit")
+
+            self.assertTrue(
+                tuning.calibrate(
+                    None, self.host, self.model, self.opts, lambda s: None, advice_factory=no_advice
+                )[3]
+            )
+            self.assertEqual(trials.call_count, 2)
+
+    def test_moe_advice_tests_independent_ram_cache(self):
+        M = models.MIB
+        moe = replace(
+            self.model,
+            arch="gpt-oss",
+            size=60000 * M + self.model.head,
+            layers=(20000 * M,) * 3,
+            expert_bytes=58000 * M,
+            experts=128,
+            active=4,
+        )
+        guided = planner.candidates(moe, self.host, 2048, hint="moe_offload")
+        self.assertEqual(guided[0].gpu_cache, guided[1].gpu_cache)
+        self.assertLess(guided[1].ram_cache, guided[0].ram_cache)
+        self.assertTrue(all(planner.fits(p, self.host) for p in guided))
+
     def test_parser(self):
-        ds = hardware.devices("Available devices:\n  Vulkan0: GPU model (16000 MiB, 9000 MiB free)\n")
+        ds = hardware.devices(
+            "Available devices:\n  Vulkan0: GPU model (16000 MiB, 9000 MiB free)\n"
+        )
         self.assertEqual(ds, [hardware.Device("Vulkan0", "GPU model", 16000, 9000)])
 
     def test_cache_key(self):
@@ -348,7 +418,9 @@ class Offline(unittest.TestCase):
         plan = planner.candidates(self.model, self.host, 2048)[0]
         row = self.sample(plan)
         row["placement"] = dict(weights_mib={"GPU0": 1})
-        evidence = dict(key="signature", protocol=self.opts, measured_at=10, results=[row], discarded=[])
+        evidence = dict(
+            key="signature", protocol=self.opts, measured_at=10, results=[row], discarded=[]
+        )
         with (
             patch.object(cli, "probe", return_value=self.host),
             patch.object(cli, "locate", return_value="engine"),

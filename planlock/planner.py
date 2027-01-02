@@ -65,12 +65,14 @@ def fits(plan, host):
         and plan.commit_need <= host.ram.commit
         and all(n <= free.get(name, 0) for name, n in zip(plan.devices, plan.gpu_need, strict=True))
         and all(
-            host.nvidia[i][4] < 80 for indices in host.monitored(plan.devices).values() for i in indices
+            host.nvidia[i][4] < 80
+            for indices in host.monitored(plan.devices).values()
+            for i in indices
         )
     )
 
 
-def candidates(model, host, context, prior=()):
+def candidates(model, host, context, prior=(), *, hint=None):
     """Rebuild prior placements from the model and current budgets, never from saved args."""
     require(
         256 <= context <= 131072 and (not model.max_context or context <= model.max_context),
@@ -91,6 +93,7 @@ def candidates(model, host, context, prior=()):
     if len(devs) == 1 or "--device" in host.options:
         combos.extend([d] for d in (devs if prior else devs[:2]))
     alternatives = []
+    suggested = []
 
     def add(p):
         if fits(p, host) and p not in alternatives:
@@ -134,10 +137,18 @@ def candidates(model, host, context, prior=()):
                         for x, d in zip(split, group, strict=True)
                     )
                 ):
-                    budget = tuple(math.ceil(device_mib * a / sum(split)) + GPU_MARGIN for a in split)
+                    budget = tuple(
+                        math.ceil(device_mib * a / sum(split)) + GPU_MARGIN for a in split
+                    )
                     add(Plan(ngl, names, tuple(split), 0, 0, ram, budget, commit))
         if selected:
             add(selected[-1])
+            if hint == "cpu_offload":
+                # Sample the middle of the actually feasible layer interval, not external bytes.
+                middle = selected[len(selected) // 2]
+                if middle.layers < count + 1:
+                    add(middle)
+                    suggested.append(middle)
         # Only enable direct expert I/O for the layouts this adapter can verify.
         if (
             len(group) == 1
@@ -185,11 +196,44 @@ def candidates(model, host, context, prior=()):
                     if os.name == "nt":
                         ram = min(ram, (host.ram.commit - gpu - 10240) // 1024 * 1024)
                     cache(gpu, ram)
+                    if hint == "moe_offload" and gpu == max_cache and ram >= 4096:
+                        # Change host cache independently of GPU cache to measure its contribution.
+                        before = len(alternatives)
+                        cache(gpu, ram // 2048 * 1024)
+                        if len(alternatives) > before:
+                            suggested.append(alternatives[-1])
         if selected:
             add(selected[max(0, len(selected) - 1 - max(2, count // 8))])
-    if len(alternatives) < 2 or prior:
+    if sum(p not in suggested for p in alternatives) < 2 or prior or hint == "cpu_only":
         ram = full + kv + RAM_MARGIN + 768
         add(Plan(0, (), (), 0, 0, ram, (), ram))
+    if hint == "gpu":
+        # Prefer single-device full residency when feasible, then retain other native plans.
+        alternatives.sort(
+            key=lambda p: not (len(p.devices) == 1 and p.layers == count + 1 and not p.gpu_cache)
+        )
+    elif hint == "cpu_only":
+        alternatives.sort(key=lambda p: bool(p.devices))
+    elif hint == "tensor_parallel":
+        # The local engine splits layers, not tensors; multi-device is just a candidate.
+        alternatives.sort(key=lambda p: len(p.devices) < 2)
+    elif hint in {"cpu_offload", "moe_offload"}:
+
+        def rank(p):
+            preferred = (
+                bool(p.gpu_cache)
+                if hint == "moe_offload"
+                else (bool(p.devices) and not p.gpu_cache and p.layers < count + 1)
+            )
+            return (not preferred, p in suggested)
+
+        alternatives.sort(key=rank)
+        # Give the new distinct sample a chance within the default two-trial budget.
+        if alternatives and suggested:
+            candidate = next((p for p in suggested if p != alternatives[0]), None)
+            if candidate is not None:
+                alternatives.remove(candidate)
+                alternatives.insert(1, candidate)
     return alternatives
 
 

@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 
 from . import hardware
-from .models import catalog, paths, require
+from .models import PILOT, PILOT_MODELS, catalog, paths, require
 
 TESTED_VERSION = "1.1.28"
 COMMANDS = {"recommend", "compare", "upgrade", "doctor", "cluster"}
@@ -37,14 +37,14 @@ def executable():
     )
 
 
-def call(exe, args):
+def call(exe, args, *, timeout=120):
     # No shell, no model downloads, no benchmarking or sharing via llmfit.
     result = subprocess.run(
         [exe, *args],
         capture_output=True,
         encoding="utf-8",
         errors="replace",
-        timeout=120,
+        timeout=timeout,
         check=False,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
@@ -54,8 +54,8 @@ def call(exe, args):
     return result.stdout
 
 
-def document(exe, args, *, models=False):
-    raw = call(exe, args)
+def document(exe, args, *, models=False, timeout=120):
+    raw = call(exe, args, timeout=timeout)
 
     def reject_constant(value):
         raise ValueError(f"Número no válido en JSON de llmfit: {value}")
@@ -87,6 +87,75 @@ def document(exe, args, *, models=False):
 
 def version(exe):
     return call(exe, ["--version"]).strip()
+
+
+# Only well-known GGUF file types. Unknown/mixed formats do not guide the planner.
+PLACEMENT_QUANTS = {0: "F32", 1: "F16", 7: "Q8_0", 15: "Q4_K_M", 38: "MXFP4"}
+PLACEMENT_MODES = {"gpu", "cpu_only", "cpu_offload", "moe_offload", "tensor_parallel"}
+
+
+def placement_advice(model, context, catalog_id=None, enabled=True):
+    """Ask about a known local artifact, never execute a provider command or trust its budgets."""
+    result = {"source": "llmfit", "status": "not_mapped", "verified_by_planlock": False}
+    if not enabled:
+        return dict(result, status="disabled")
+    if catalog_id is None:
+        for alias, relative in PILOT_MODELS.items():
+            expected = 32 if alias == "gpt-oss:20b" else 128
+            if (
+                model.path.resolve() == (PILOT / relative).resolve()
+                and model.arch == "gpt-oss"
+                and model.experts == expected
+            ):
+                catalog_id = "openai/" + alias.replace(":", "-")
+                break
+    if not catalog_id:
+        return result
+    result["catalog_id"] = catalog_id
+    try:
+        exe = executable()
+        result["version"] = call(exe, ["--version"], timeout=5).strip()
+        data = document(
+            exe,
+            [
+                "--max-context",
+                str(context),
+                "recommend",
+                "--json",
+                "--codes",
+                "--runtime",
+                "llamacpp",
+                "--models=" + catalog_id,
+            ],
+            models=True,
+            timeout=20,
+        )
+        rows = [r for r in data["models"] if r["name"] == catalog_id]
+        if len(rows) != 1:
+            return dict(result, status="no_exact_match")
+        row = rows[0]
+        expected = PLACEMENT_QUANTS.get(model.file_type)
+        result.update(
+            local_quant=expected,
+            recommended_quant=row.get("best_quant"),
+            runnable=row.get("runnable"),
+            run_mode=row.get("run_mode"),
+        )
+        if (
+            row.get("runtime") != "llamacpp"
+            or row.get("format") != "gguf"
+            or row.get("effective_context_length") != context
+        ):
+            return dict(result, status="incompatible_estimate")
+        if row.get("runnable") is not True:
+            return dict(result, status="not_runnable_in_llmfit")
+        if not expected or row.get("best_quant") != expected:
+            return dict(result, status="quant_mismatch")
+        if not isinstance(row.get("run_mode"), str) or row["run_mode"] not in PLACEMENT_MODES:
+            return dict(result, status="unknown_mode")
+        return dict(result, status="guided")
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+        return dict(result, status="unavailable", error=str(exc)[:500])
 
 
 def recommendations(exe, args, names=(), overrides=()):
@@ -143,13 +212,17 @@ def show_models(data):
             else "—"
         )
         origin = row.get("estimate_confidence", "unknown")
-        print(f"{name:<46} {str(quant):<12} {str(row.get('run_mode', '?')):<12} {estimate:>8} {origin}")
+        print(
+            f"{name:<46} {str(quant):<12} {str(row.get('run_mode', '?')):<12} {estimate:>8} {origin}"
+        )
         print(
             f"  Ajuste: {row.get('fit_level', '?')} · motor: {row.get('runtime', '?')} · "
             f"formato: {row.get('format', '?')} · memoria: {row.get('memory_required_gb', '?')} GiB"
         )
         if row.get("runnable") is False:
-            print("  llmfit no lo considera ejecutable; Planlock puede evaluar sus propios repartos.")
+            print(
+                "  llmfit no lo considera ejecutable; Planlock puede evaluar sus propios repartos."
+            )
         if row.get("planlock_local_alias"):
             print(f"  Archivo local localizado: {row['planlock_local_alias']}")
     if not data["models"]:
@@ -203,7 +276,9 @@ def parse(argv):
         if argv[0] == "compare":
             p.add_argument("models", nargs="+", help="Identificadores exactos del catálogo llmfit")
         else:
-            p.add_argument("--models", nargs="+", default=[], help="Identificadores del catálogo llmfit")
+            p.add_argument(
+                "--models", nargs="+", default=[], help="Identificadores del catálogo llmfit"
+            )
         if argv[0] == "upgrade":
             p.add_argument("--ram", type=positive_int, metavar="GiB")
             p.add_argument("--vram", type=positive_int, metavar="GiB")
