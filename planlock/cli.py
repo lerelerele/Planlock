@@ -8,7 +8,7 @@ import subprocess
 import sys
 import time
 
-from . import __version__
+from . import __version__, advisor
 from .compat import adapt
 from .engine import serve
 from .hardware import locate, probe
@@ -20,7 +20,8 @@ from .tuning import calibrate, enough, fingerprint, reserve
 
 def parser():
     p = argparse.ArgumentParser(
-        prog="planlock", description="Busca, mide y ejecuta un modelo GGUF de texto local."
+        prog="planlock", description="Busca, mide y ejecuta un modelo GGUF de texto local.",
+        epilog="Asesor opcional llmfit: recommend, compare, upgrade, doctor, cluster (cada uno tiene --help)."
     )
     p.add_argument(
         "model", nargs="?", metavar="MODELO", help="Nombre local, etiqueta de Ollama o ruta GGUF"
@@ -146,6 +147,9 @@ def render(result):
 
 
 def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] in advisor.COMMANDS:
+        return advisor.main(argv)
     p = parser()
     args = p.parse_args(argv)
     if args.json and (args.run or args.ask is not None):

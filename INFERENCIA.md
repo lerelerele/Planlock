@@ -15,6 +15,10 @@ Para seleccionar otro ejecutable, define `PLANLOCK_SERVER` con la ruta de `llama
 
 ## Probar un modelo
 
+Si aún no sabes qué modelo elegir, el [asesor opcional llmfit](ADVISOR.md) añade
+`planlock recommend`, `planlock compare`, `planlock upgrade`, `planlock doctor` y
+`planlock cluster`. Los resultados son estimaciones o mediciones externas a Planlock.
+
 Se admiten rutas a un GGUF de texto de un solo archivo y etiquetas locales exactas.
 Planlock consulta los modelos de Ollama y la carpeta `PLANLOCK_MODELS`.
 El archivo `familia/variante.gguf` se puede pedir como `familia:variante`.

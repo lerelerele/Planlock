@@ -2,7 +2,7 @@
 
 [![Tests](https://github.com/lerelerele/Planlock/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/lerelerele/Planlock/actions/workflows/tests.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
-[Guía en español](INFERENCIA.md) · [Training research](TRAINING.md)
+[Guía en español](INFERENCIA.md) · [Model advisor](ADVISOR.md) · [Training research](TRAINING.md)
 
 **Hardware-aware AI optimization, from model inference to distributed training.**
 
@@ -22,6 +22,16 @@ With the model available locally, this one command shows the selected placement,
 | [Investigate a distributed training run](#planlock-training) | **Planlock Training** provides research scripts for studying communication between GPUs. Automatic regression checks for pull requests are still under evaluation. |
 
 ## Planlock Inference
+
+The optional [llmfit advisor](ADVISOR.md) adds hardware diagnostics, model recommendations,
+catalog comparisons, hardware simulations and read-only cluster planning. Its predictions
+remain separate from Planlock's measured placement profiles.
+
+```console
+planlock doctor
+planlock recommend --coding
+planlock upgrade --ram 128 --models openai/gpt-oss-120b
+```
 
 ### Get started
 
