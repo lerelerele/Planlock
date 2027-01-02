@@ -1,297 +1,111 @@
-# planlock
+# Planlock
 
-[![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
-[![tests](https://github.com/lerelerele/Planlock/actions/workflows/tests.yml/badge.svg)](https://github.com/lerelerele/Planlock/actions/workflows/tests.yml)
+[![Tests](https://github.com/lerelerele/Planlock/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/lerelerele/Planlock/actions/workflows/tests.yml)
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+[Guía en español](INFERENCIA.md) · [Training research](TRAINING.md)
 
-## Local inference preview
+**Hardware-aware AI optimization, from model inference to distributed training.**
 
-Run `planlock gpt-oss:20b` to compare feasible placements, see measured performance and
-choose whether to start a local session. On Windows, open `Abrir-Planlock.cmd`.
-See [the quick start in Spanish](INFERENCIA.md) for requirements and limitations.
+Planlock helps find an efficient way to execute a model using the hardware available and investigates communication regressions in distributed training. Its long-term goal is to support personal computers, workstations and data centers through a common workflow of planning, measurement and validation.
 
-## Distributed training study
+The inference preview splits local GGUF model weights between GPU and system memory, benchmarks feasible placements and remembers which worked best. For supported GPT-OSS models, it can also load experts from disk on demand.
 
-**A lockfile for the communication plan of a distributed training run. CI fails on regression, not on change.**
-
----
-
-> **Training study status — the instrumentation is implemented. The training CLI remains a proposal.**
-> The project remains gated on a preregistered falsification study that tests
-> whether its core abstraction — a structural fingerprint of the communication
-> plan — survives ordinary refactors of a real codebase. If the fingerprint is
-> unstable, the project is abandoned rather than repaired. The API and CLI
-> shown below are still a proposal, not shipped software. See
-> [Status and validation](#status-and-validation), the
-> [preregistration](preregistro-huella-estructural-v14.md), and the current
-> [reproducibility record](REPRODUCIBILITY.md).
-
-`scripts/` contains instrumentation for the falsification study, not the
-`planlock` tool itself. Its sealed outputs must be generated outside this Git
-checkout; see the `--out-root` option on the study scripts.
-
----
-
-## What it does
-
-`planlock` records the logical communication plan a distributed training run actually executes collectives, placements, and the transitions between them as a symbolic snapshot that survives refactors, renames, and changes of mesh degree.
-
-Commit the snapshot. `planlock` fails CI when a change introduces a new collective, moves traffic across a slower interconnect, materializes a partial result earlier than a consumer requires, or adds expert dispatch. Improvements advance the snapshot on their own.
-
-Every finding carries its epistemic status. An observation is never phrased as a guarantee.
-
-## Proposed API (not yet available)
-
-```python
-from planlock import CommPlanMode
-
-with CommPlanMode(symbolic=True) as plan:
-    loss = train_step(model, batch)
-    loss.backward()
-
-plan.assert_no_regression("tests/plans/moe_training.lock", ratchet=True)
+```console
+planlock gpt-oss:20b
 ```
 
-From the command line:
+With the model available locally, this one command shows the selected placement, time to first token and generation speed, then asks whether to start a session.
 
-```
-planlock record train.py --entry train_step --out comm_plan.lock
-planlock check  train.py --baseline comm_plan.lock
-planlock diff   baseline.lock current.lock
-planlock fix    train.py --baseline comm_plan.lock
-```
+| What you want to do | What is available |
+| --- | --- |
+| [Run a model locally](#planlock-inference) | **Planlock Inference** is a working preview. The CLI measures placements and launches the best one it tested that still fits. |
+| [Investigate a distributed training run](#planlock-training) | **Planlock Training** provides research scripts for studying communication between GPUs. Automatic regression checks for pull requests are still under evaluation. |
 
-## The ratchet
+## Planlock Inference
 
-A baseline that fails on every difference gets `--update-baseline` bolted into the pipeline within a month, and then it protects nothing. `planlock` fails in one direction only.
+### Get started
 
-| Diff | Result |
-|---|---|
-| No new collective sites, and traffic is equal or lower in every domain | **Passes.** The baseline advances automatically. |
-| Any protected metric worsens | **Fails.** |
-| Traffic drops but synchronization edges or numerics change | **Review.** Requires an explicit decision. |
-| Not symbolically comparable | **Review.** |
+You need Python 3.10 or later, a compatible llama.cpp `llama-server` and a single-file GGUF text model. The repository includes no model weights.
 
-Protected metrics are per-template and additive: symbolic payload per domain, logical transition count, collective type, own buffer volume, numerical equivalence class. Peak HBM is **not** among them it is global and temporal, evaluated once against the whole execution plan, because two locally dominant changes can compose into an out-of-memory run.
-
-## Identity that survives refactors
-
-The snapshot keys on structure, not on names. `model.layers.17.mlp.w2` is not an identity; renaming a module, changing depth, or moving from 8 to 16 GPUs must not invalidate the file.
-
-A plan is a multiset of templates with symbolic multiplicity:
-
-```
-L × {
-    RowLinear[B,S,D,F]
-    Partial<Sum,tp>
-    ReduceScatter<axis=S, group=tp>
-    RMSNorm[B,S,D]
-}
+```sh
+git clone https://github.com/lerelerele/Planlock.git
+cd Planlock
+python -m pip install .
 ```
 
-```
-L_moe × {
-    Route[T,K,E]
-    Dispatch<ep>
-    GroupedGEMM
-    Combine<ep>
-}
+On Windows x64, you can also open [Abrir-Planlock.cmd](Abrir-Planlock.cmd) in the checkout to use the command without installing the Python package. Run `planlock --setup` to install the pinned Vulkan engine if needed. Elsewhere, put a compatible `llama-server` on your `PATH` or set `PLANLOCK_SERVER` to its executable.
+
+```console
+planlock --list
+planlock ./model.gguf
 ```
 
-Mesh degrees and shapes stay symbolic, with guards:
+Replace `./model.gguf` with a local path or use an exact name from `--list`. Planlock discovers compatible model files through local Ollama manifests and `PLANLOCK_MODELS`. Listing a file does not establish that the engine can load it. Use `--pull` with an explicit tag to request a missing model through Ollama.
 
-```
-D % TP == 0
-E % EP == 0
-S >= TP
-TP within nvlink_domain
-```
+### What gets measured
 
-Dropped from the fingerprint: module names and paths, layer indices, source locations, rank IDs, operations that do not change placement, and alpha-renaming of dimensions and axes. One baseline therefore covers a family of configurations rather than a single one.
+Planlock estimates memory requirements, checks what the engine actually loaded, then compares up to two valid placements by default. Each gets one warm-up and two timed 16-token numeric completions with a 2,048-token context. Planlock checks that the control outputs match across placements and ranks them by median response time after loading.
 
-## Epistemic status on every finding
+| Command | Use it to |
+| --- | --- |
+| `planlock gpt-oss:120b --plan` | Preview the memory estimates without loading model weights. |
+| `planlock gpt-oss:20b --bench --json` | Read a saved benchmark or measure a new one and export JSON. |
+| `planlock gpt-oss:20b --refresh --rounds 5` | Repeat calibration with five timed runs per placement. |
+| `planlock gpt-oss:20b --metric generation` | Favor generation speed over total response time. |
 
-| Label | Meaning |
-|---|---|
-| `STRUCTURAL` | Holds for every execution of the captured graph that satisfies its guards |
-| `BOUNDED` | Holds for any execution meeting a declared contract, such as `top_k` and `capacity_factor` |
-| `OBSERVED` | A statistic gathered over N concrete batches |
-| `ASSUMED` | Topology, length range, or policy supplied by the user |
+Profiles stay local. The model, detected hardware, engine, available driver information and benchmark settings determine which profile to use. Planlock checks free memory again before launch. Profiles contain performance measurements and hashes of control outputs. Your questions and answers stay out of the profile.
 
-```
-[STRUCTURAL]
-Every MoE block runs dispatch + combine over ep.
+### Why test more than one placement?
 
-[BOUNDED]
-With top_k=2 and capacity_factor=1.25:
-tokens_per_expert <= the limit declared by the router.
+On Windows with a **16 GB RTX 5080, 32 GB of RAM and llama.cpp Vulkan b13815**, Qwen2.5 Coder 32B Instruct ran faster with 39 layers on the GPU than with 47. Reversing the test order gave the same ranking.
 
-[OBSERVED, n=256]
-p99 imbalance      = 1.43
-max expert load    = 1.81 x mean
-token drop rate    = 0.07%
+| GPU layers | First run, tokens/s | Reversed order, tokens/s | First run, median response |
+| ---: | ---: | ---: | ---: |
+| **39** | **3.58** | **3.52** | **5.28 s** |
+| 47 | 2.87 | 2.95 | 6.55 s |
 
-[ASSUMED]
-sequence_length in [1024, 8192]
-ep=16 crosses two NVLink domains over IB
-```
+On the same machine, GPT-OSS 120B used a 10 GiB GPU expert cache, a 10 GiB host cache and direct disk reads. It generated **3.70 tokens/s** with **14.63 s to first token** after loading. The initial load took 46.7 s.
 
-## Sample finding
+Additional local measurements from the December 31, 2026 calibration:
 
-```
-PL102  Partial materialized earlier than required
-       RowLinear -> Norm, multiplicity L
+| Model | Selected generation speed |
+| --- | ---: |
+| Qwen3.5 4B (text-only compatibility copy) | 200.95 tokens/s |
+| GPT-OSS 20B | 174.80 tokens/s |
+| Qwen2.5 Coder 14B | 85.99 tokens/s |
+| GPT-OSS 120B | 3.70 tokens/s |
+| Qwen2.5 Coder 32B Instruct | 3.58 tokens/s |
 
-       produced:  Partial<Sum,tp>
-       requested: Replicate
-       inserted:  AllReduce(tp)
+These short tests illustrate the choice on one machine. Chat quality, long contexts and concurrent requests need separate tests. Multi-GPU inference is experimental. Inference on DGX Spark and data-center hardware still needs validation.
 
-       next compatible consumer accepts:
-           Shard(sequence)
+See the [GPT-OSS memory-tiering pilot](experiments/E019/README.md) for reproduction instructions and the [E0.22 experiment](experiments/E022/README.md) for an example of a candidate optimization rejected after measurement. The figures above are indicative local measurements; independent reproduction and comparisons against competing engines remain future work.
 
-       alternative:
-           Partial -> Shard(sequence)
-           via ReduceScatter(tp)
+## Planlock Training
 
-       current cost:
-           payload: B*S*D*sizeof(BF16)
-           domain:  nvlink_0
+A change to a training step can add an expensive collective operation even when the loss looks normal. The research scripts in [scripts/](scripts/) examine how TorchTitan distributes work and moves tensors. The study asks whether a structural fingerprint can identify communication regressions while tolerating harmless refactors.
 
-       numerical class: ALGEBRAICALLY_EQUIVALENT_REASSOCIATED
-       fix available
-```
+### Status and validation
 
-## Two speeds
+The project records physical NCCL probes and a training step for [an 8-GPU mixture-of-experts configuration](e0-nccl-pe-moe-evidence.json) and [a 32-GPU dense configuration](e0-nccl-pe-dense-evidence.json). These runs establish that the reference setups executed. The reliability of the proposed regression detector remains an open question.
 
-The gate that runs on every pull request has to be cheap, or it stops being a gate.
+In the ongoing [training research PR #8](https://github.com/lerelerele/Planlock/pull/8), a subsequent native trace on eight RTX 5080 GPUs recorded 6,336 calls with every group identified. The [template reconciliation report](https://github.com/lerelerele/Planlock/blob/7eb4463a1c487bbb94b0d2ee55da7ccf65de0844/e0-nccl-pe-moe-template-evidence.json) covers all 54 MoE templates through 51 distinct comparison keys. Roles and some placements are inferred, and the equivalent native dense trace on 32 GPUs is outstanding. The four E6 coverage ratios reported in the [research notes](https://github.com/lerelerele/Planlock/blob/7eb4463a1c487bbb94b0d2ee55da7ccf65de0844/docs/E0-pendientes.md) are provisional.
 
-| Per pull request — minutes, no cluster | Nightly or pre-release — cluster |
-|---|---|
-| Logical plan | Real batches |
-| Symbolic shapes | Adversarial MoE routing scenarios |
-| Structural peepholes | Rank-to-rank traffic matrices |
-| Bounds derived from contracts | Measured bandwidth |
-| Symbolic peak HBM | Compute/communication overlap |
-| Diff against the lockfile | Routing, padding, token drop |
-| | Physical memory |
-| | The physical plan NCCL actually chose |
+**E0 is still open.** The training lockfile, training CLI and automated CI gate are proposals. The current `planlock` command runs inference. See the [training design](TRAINING.md), [draft study protocol](preregistro-huella-estructural-v14.md) and [reproduction instructions](REPRODUCIBILITY.md).
 
-The cheap tier runs on fake tensors and single-process execution. It needs no `cluster.yaml`: it infers the device mesh where one exists, keeps degrees and payloads symbolic, marks the physical domain as `unknown`, and disables only the claims that depend on NVLink or InfiniBand. It still catches reshard ping-pong, premature materialization, and structural change.
+## Roadmap
 
-## MoE
+| Area | Next steps |
+| --- | --- |
+| Training | Complete native dense validation, finish E0/E6, and test fingerprint stability in the blinded study before any automated regression gate. |
+| Inference | Qualify more model families, quantization formats, engines and operating systems; validate multi-GPU and unified-memory machines. |
+| Benchmark | Compare with current engine defaults and competing runtimes; extend measurements to real chat, longer contexts, concurrent requests, memory, energy and cost. |
+| Deployment | Support portable installation, a stable API and repeatable configurations on desktops, workstations and servers. |
+| Cluster | Investigate placement across heterogeneous nodes and network links after single-node validation. |
 
-Expert parallelism is where the traffic is, and it is also where a single trace lies to you: dispatch volume depends on routing, and routing changes every batch.
+These are development goals. Availability and compatibility depend on the specific model, engine and hardware.
 
-| Execution | MoE coverage |
-|---|---|
-| Fake tensors, per PR | Structure and analytic bounds |
-| Micro `ep=2`, per PR | The real dispatch/combine code path |
-| Nightly, multi-GPU | Distribution, scale, performance |
+## Tests and license
 
-The micro test uses deterministic routing over roughly 64 tokens: balanced, all-to-one-expert, one empty destination, capacity overflow, with and without token drop. Its results are labelled `MICRO_TRACE` and never presented as a guarantee about behaviour at scale.
+Run `python -m pytest -q` with pytest installed. The [inference CLI tests](tests/test_inference_cli.py) run offline without a GPU or model weights. Some training tests require additional dependencies.
 
-The MoE snapshot records `top_k`, expert count and local experts, dropless versus capacity-limited, `capacity_factor` and drop policy, the rank-to-rank traffic matrix, tokens per expert, empty experts, imbalance statistics, padding introduced for grouped GEMM, local/intra-node/inter-node payload, dispatch and combine separately, and maximum reserved buffers which may reflect worst case rather than the observed batch.
-
-## Rules
-
-```
-reshard-ping-pong                    Shard(A) -> Replicate -> Shard(A)
-partial-materialized-too-early       Partial -> Replicate -> consumer accepting Shard
-avoidable-all-gather                 AllGather -> operation that discards the gathered axis
-large-unintended-replication         Replicate(large tensor) introduced at a boundary
-collective-crosses-slow-domain       fast domain -> slow domain
-forward-backward-placement-mismatch
-per-layer-repeated-communication
-new-expert-dispatch
-```
-
-## Non-goals
-
-> `planlock` does not search for the globally optimal sharding plan. It verifies and compares the plan that ran, and applies a finite set of local transformations with provable preconditions.
-
-It never says *"this collective is unnecessary."* It says *"this collective can be removed by this local equivalence, under these preconditions."*
-
-Determining necessity in the general case is a sharding solver, and a sharding solver inside a linter is a five-year project that fails. Every rule above is a peephole: ping-pong is local, all-reduce to reduce-scatter looks one consumer ahead, oversized replication is a size check. None requires global search.
-
-## Numerical equivalence
-
-Every fix and every diff declares a class:
-
-```
-BITWISE_EQUIVALENT
-ALGEBRAICALLY_EQUIVALENT_REASSOCIATED
-TOLERANCE_VALIDATED
-DISTRIBUTIONALLY_EQUIVALENT
-UNKNOWN
-```
-
-For `all_reduce` versus `reduce_scatter + all_gather`, the honest output is: semantically equivalent, floating point reassociated, bitwise equality not guaranteed, validation required. Floating point addition is not associative, so changing the reduction tree can change bits while preserving the mathematics. The performance ratchet advances automatically only when the numerical class does not worsen.
-
-## Environment drift
-
-The plan can regress without a line of code changing. An NCCL upgrade, a driver bump, or a different environment variable moves traffic. `planlock` therefore splits the environment fingerprint and runs on a schedule, not only on pull requests.
-
-```
-execution_fingerprint     (causal — triggers revalidation)
-    nccl version
-    driver version
-    cuda runtime
-    pytorch / backend versions
-    algorithm and protocol actually selected
-    rank -> GPU -> NIC mapping
-    NCCL options that affected selection
-
-context_fingerprint       (contextual — recorded, never blocking)
-    container digest
-    operating system
-    remaining environment variables
-    runner identifier
-```
-
-```
-code changes, environment stable    -> attribute to the PR
-code stable, causal fingerprint moves -> revalidate; fail only if the new measurement breaks the contract
-everything stable, performance moves  -> hardware, congestion, or noise
-```
-
-Declared topology is not trusted on its own. A probe runs the real collectives over the real groups and sizes the plan uses, and the report separates logical payload from estimated traffic a ring all-reduce does not move one copy of the tensor.
-
-## Status and validation
-
-The `planlock` package, CLI, and CI gate are not built. The E0 study
-instrumentation is built and tested; its current boundary is:
-
-- The candidate manifest is bound to TorchTitan commit
-  `9a711521ac2973fe230a3f38efc6aedfc7d1f9c6`.
-- CPU/Gloo and CUDA fake-backend calibration are recorded without being
-  misrepresented as physical NCCL validation.
-- `PE_moe` has completed a physical eight-GPU NCCL probe and Trainer step. The
-  sanitized record is [`e0-nccl-pe-moe-evidence.json`](e0-nccl-pe-moe-evidence.json).
-- `PE_dense` completed a physical 32-GPU NCCL probe and Trainer step on eight
-  distinct four-GPU hosts. The sanitized record is
-  [`e0-nccl-pe-dense-evidence.json`](e0-nccl-pe-dense-evidence.json).
-- Both PEs are therefore physically validated. **E0 remains open** until the
-  complete reference fingerprints and all four E6 values required by §8.3.3
-  are produced.
-
-The order of work remains deliberately inverted from the usual one:
-
-1. **Falsification first.** A preregistered blind study takes hard negatives from a real repository refactors that touch parallelization code, rename modules, or rewrite a block's forward path without changing the plan and tests whether the structural fingerprint stays identical across them. The specification is frozen and hashed before any pull request is opened. One false positive traced to intrinsic instability ends the project.
-2. **Churn measurement.** If routine refactors move the fingerprint, `planlock` is worthless regardless of what else it catches. A tool whose baseline needs approving every week is a tool that gets switched off.
-3. **Only then, code.**
-
-Two limits are known in advance and are not negotiable:
-
-- A manual study cannot establish the service level objective. Bounding the false-alarm rate at the level a merge gate requires needs several hundred consecutive clean qualifying pull requests. That measurement exists only in shadow mode, over a quarter or more, under a frozen version of the checker.
-- **No gate is proposed before that shadow period completes.** The first deliverable is an opt-in test, not a blocking check.
-
-The checked-in preregistration is currently a draft. The published
-`prereg-v14` tag was created prematurely and must not be treated as an active
-preregistration. A replacement signed tag and final hash may be created only
-after E0 closes and A/B are frozen. See
-[reproducibility](REPRODUCIBILITY.md) for the sealed-study workflow.
-
-## License
-
-Code and study instrumentation are licensed under the [Apache License 2.0](LICENSE).
-The preregistration is part of the repository record; its active version must
-be treated as the one identified by the signed release tag once E0 is closed.
+Planlock is licensed under [Apache 2.0](LICENSE). See the [TorchTitan license](TorchTitan-LICENSE.txt) for the corresponding third-party material.
